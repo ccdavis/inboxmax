@@ -10,6 +10,11 @@ name = "inboxmax_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+# Embed the built UI in the app. On by default so that a plain `cargo build`
+# produces a working app (build.rs builds the UI); `tauri dev` turns it off to
+# load the UI from the Vite dev server instead.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 # Serve the fake mailbox for all accounts when INBOXMAX_FAKE_MAIL=1 (development and tests).
 fake-mail = ["inboxmax-core/fake-mail"]
 

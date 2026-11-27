@@ -36,15 +36,24 @@ What differs from the web app:
   - **Windows:** Microsoft C++ Build Tools. WebView2 ships with Windows 11 and is
     installed by the app installer on Windows 10.
 
+## Build
+
 ```bash
-cd client && npm install
-cd ../desktop && npm install
+cargo build --release -p inboxmax-desktop
 ```
+
+That one command is the whole build. It builds the UI (installing the client's npm
+packages first if they are missing), embeds it, and writes the app to
+`target/release/inboxmax-desktop` (`inboxmax-desktop.exe` on Windows), which runs
+on its own. Later builds rebuild the UI only when something under `client/` has changed.
 
 ## Run
 
+`npm install` here also installs the client's packages.
+
 ```bash
 cd desktop
+npm install
 npm run dev        # hot-reloading UI, real IMAP
 npm run dev:demo   # the same with a generated demo mailbox (no mail account needed)
 ```
@@ -53,6 +62,7 @@ npm run dev:demo   # the same with a generated demo mailbox (no mail account nee
 
 ```bash
 cd desktop
+npm install
 npm run build      # release build plus installers for this platform
 ```
 
