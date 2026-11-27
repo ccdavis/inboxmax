@@ -105,20 +105,20 @@ export default function RecipientField({ label, value, onChange, inputRef, error
       close();
       return;
     }
-    if (open && active >= 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+    if (open && active >= 0 && !e.ctrlKey && !e.metaKey && (e.key === 'Enter' || e.key === 'Tab')) {
       // Stay in the field, ready for the next recipient.
       e.preventDefault();
       pick(suggestions[active]);
       return;
     }
     // A comma inside "Chen, Sarah" is part of the name.
-    const separates = e.key === 'Enter'
+    const separates = (e.key === 'Enter' && !e.ctrlKey && !e.metaKey)
       || ((e.key === ',' || e.key === ';') && !endsInsideQuotes(value.text));
     if (separates && value.text.trim()) {
       e.preventDefault();
       commit();
       close();
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
       // An empty field has nothing to add; do not submit the form.
       e.preventDefault();
     } else if (e.key === 'Tab' && value.text.trim()) {
@@ -163,7 +163,7 @@ export default function RecipientField({ label, value, onChange, inputRef, error
   const optionId = (index) => `${listId}-${index}`;
 
   return (
-    <div className="border-b border-line">
+    <div className="border-b border-line focus-within:border-accent transition-colors">
       <div className="flex items-start gap-2 py-1.5">
         <label htmlFor={id} className="w-12 shrink-0 pt-1 text-sm text-ink-muted">
           {label}

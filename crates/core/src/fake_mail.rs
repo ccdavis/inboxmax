@@ -15,7 +15,8 @@ use base64::Engine;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The demo account, which people can open to try the app without a mail
 /// account. `.invalid` names are reserved (RFC 2606), so no real mailbox or
@@ -56,6 +57,8 @@ static ARRIVAL: FakeMessage = FakeMessage {
 };
 /// Above every generated message; each opening of the demo uses the next.
 const FIRST_ARRIVAL_UID: u32 = 1001;
+static NEXT_ARRIVAL_UID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(FIRST_ARRIVAL_UID);
 /// INBOXMAX_DEMO_ARRIVAL_SECONDS changes the wait, for tests.
 const ARRIVAL_DELAY_SECONDS: i64 = 60;
 
@@ -89,9 +92,8 @@ fn arrival_delay() -> Duration {
 /// The demo was (re)opened: a new message is on its way, under a UID of its
 /// own so that it is new mail even to someone who saw the last one.
 fn schedule_arrival() {
-    let mut state = arrival_state();
-    let uid = state.map_or(FIRST_ARRIVAL_UID, |previous| previous.uid + 1);
-    *state = Some(Arrival {
+    let uid = NEXT_ARRIVAL_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *arrival_state() = Some(Arrival {
         uid,
         at: Utc::now() + arrival_delay(),
     });
@@ -278,6 +280,7 @@ impl Generated {
             uid: self.uid,
             subject: self.message.subject.to_string(),
             from: self.sender_name.clone(),
+            to: String::new(),
             date: Some(self.sent()),
             message_id: Some(message_id(self.uid)),
         }
@@ -411,13 +414,12 @@ fn moved_to(credentials: &MailCredentials, folder: Folder) -> Vec<Generated> {
 }
 
 /// The mailbox's Sent folder: what it sent through the fake mailbox, as a
-/// mail client reads it back, numbered in the order sent.
+/// mail client reads it back, each keeping its stable outbox UID.
 fn sent_as_received(credentials: &MailCredentials) -> Vec<FullEmail> {
     sent_messages(&credentials.email)
         .iter()
-        .enumerate()
-        .filter_map(|(i, sent)| {
-            crate::imap_client::parse_message(i as u32 + 1, sent.raw.as_bytes(), None).ok()
+        .filter_map(|sent| {
+            crate::imap_client::parse_message(sent.uid, sent.raw.as_bytes(), None).ok()
         })
         .map(|email| FullEmail {
             received: email.date,
@@ -453,6 +455,7 @@ fn junk(credentials: &MailCredentials) -> (EmailEnvelope, FullEmail) {
         uid: 1,
         subject: email.subject.clone(),
         from: "Prize Department".into(),
+        to: credentials.email.clone(),
         date: email.date,
         message_id: email.message_id.clone(),
     };
@@ -485,15 +488,19 @@ fn addresses(mailboxes: &[Mailbox]) -> Vec<MailAddress> {
 /// seen, and a couple remembered. Everything the inbox does is then on show.
 pub async fn reset_demo(db: &SqlitePool, account_id: &str) -> AppResult<()> {
     forget_moves(DEMO_EMAIL);
-    // A new message is on its way.
-    schedule_arrival();
+    clear_outbox(DEMO_EMAIL);
+    *arrival_state() = None;
     crate::drafts::delete_all(db, account_id).await?;
+    // Snapshot the baseline envelopes before scheduling the incoming demo
+    // arrival, so even a 0-second test delay does not shift the starting indexes.
     let envelopes = envelopes(&MailCredentials {
         host: DEMO_HOST.into(),
         port: 993,
         email: DEMO_EMAIL.into(),
         password: DEMO_PASSWORD.into(),
     });
+    // A new message is on its way.
+    schedule_arrival();
     // Just before the oldest message, so the whole mailbox is in the window.
     let last_open = envelopes
         .last()
@@ -572,6 +579,17 @@ impl MailFetcher for WithDemoMailbox {
             .await
     }
 
+    async fn fetch_attachments(
+        &self,
+        credentials: &MailCredentials,
+        uid: u32,
+        indexes: &[usize],
+    ) -> AppResult<Vec<Attachment>> {
+        self.pick(credentials)
+            .fetch_attachments(credentials, uid, indexes)
+            .await
+    }
+
     async fn move_message(
         &self,
         credentials: &MailCredentials,
@@ -631,6 +649,18 @@ impl MailFetcher for WithDemoMailbox {
             .await
     }
 
+    async fn fetch_folder_attachments(
+        &self,
+        credentials: &MailCredentials,
+        folder: Folder,
+        uid: u32,
+        indexes: &[usize],
+    ) -> AppResult<Vec<Attachment>> {
+        self.pick(credentials)
+            .fetch_folder_attachments(credentials, folder, uid, indexes)
+            .await
+    }
+
     async fn search(
         &self,
         credentials: &MailCredentials,
@@ -662,6 +692,9 @@ const OUTBOX_LIMIT: usize = 200;
 /// message exactly as it would have gone to the SMTP server.
 #[derive(Debug, Clone, Serialize)]
 pub struct SentMessage {
+    /// Stable UID within the fake Sent folder.
+    #[serde(skip)]
+    pub uid: u32,
     /// The sending account's address.
     pub account: String,
     pub message_id: String,
@@ -705,15 +738,47 @@ fn received_attachments(raw: &[u8]) -> AppResult<Vec<ReceivedAttachment>> {
         .collect()
 }
 
-static OUTBOX: Mutex<Vec<SentMessage>> = Mutex::new(Vec::new());
+struct Outbox {
+    messages: Vec<SentMessage>,
+    /// Monotonic next Sent-folder UID per account (lowercased), so neither
+    /// outbox eviction nor `clear_outbox` reuses a UID for the same mailbox.
+    next_uid: HashMap<String, u32>,
+}
 
-/// Messages sent from `account` through the fake mailbox, oldest first.
-pub fn sent_messages(account: &str) -> Vec<SentMessage> {
+static OUTBOX: LazyLock<Mutex<Outbox>> = LazyLock::new(|| {
+    Mutex::new(Outbox {
+        messages: Vec::new(),
+        next_uid: HashMap::new(),
+    })
+});
+
+fn outbox() -> std::sync::MutexGuard<'static, Outbox> {
     OUTBOX
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn clear_outbox(account: &str) {
+    outbox()
+        .messages
+        .retain(|sent| !sent.account.eq_ignore_ascii_case(account));
+}
+
+/// Messages sent from `account` through the fake mailbox, oldest first.
+pub fn sent_messages(account: &str) -> Vec<SentMessage> {
+    sent_messages_for(&[account])
+}
+
+/// Messages sent from any of `accounts` through the fake mailbox, globally oldest first.
+pub fn sent_messages_for(accounts: &[&str]) -> Vec<SentMessage> {
+    outbox()
+        .messages
         .iter()
-        .filter(|sent| sent.account.eq_ignore_ascii_case(account))
+        .filter(|sent| {
+            accounts
+                .iter()
+                .any(|account| sent.account.eq_ignore_ascii_case(account))
+        })
         .cloned()
         .collect()
 }
@@ -814,6 +879,12 @@ impl MailFetcher for FakeMailFetcher {
                     uid: email.uid,
                     subject: email.subject.clone(),
                     from: credentials.email.clone(),
+                    to: email
+                        .to
+                        .iter()
+                        .map(|addr| addr.name.as_deref().unwrap_or(&addr.email))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     date: email.date,
                     message_id: email.message_id.clone(),
                 })
@@ -858,7 +929,8 @@ impl MailFetcher for FakeMailFetcher {
             Folder::Sent => {
                 let sent = sent_messages(&credentials.email);
                 let raw = sent
-                    .get((uid as usize).wrapping_sub(1))
+                    .iter()
+                    .find(|m| m.uid == uid)
                     .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
                 crate::attachment::extract(raw.raw.as_bytes(), index)
             }
@@ -912,13 +984,18 @@ impl MailFetcher for FakeMailFetcher {
         let formatted = email.message(false)?.formatted();
         let attachments = received_attachments(&formatted)?;
         let raw = String::from_utf8_lossy(&formatted).into_owned();
-        let mut outbox = OUTBOX
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if outbox.len() >= OUTBOX_LIMIT {
-            outbox.remove(0);
+        let mut outbox = outbox();
+        if outbox.messages.len() >= OUTBOX_LIMIT {
+            outbox.messages.remove(0);
         }
-        outbox.push(SentMessage {
+        let next = outbox
+            .next_uid
+            .entry(credentials.email.to_ascii_lowercase())
+            .or_insert(1);
+        let uid = *next;
+        *next = next.saturating_add(1);
+        outbox.messages.push(SentMessage {
+            uid,
             account: credentials.email.clone(),
             message_id: email.message_id.clone(),
             to: email.to.clone(),
@@ -1404,6 +1481,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sent[0].subject, "Sent one");
+        assert_eq!(sent[0].to, "Sarah");
         let read = mailbox::get_folder_email(&FakeMailFetcher, &account, Folder::Sent, 1)
             .await
             .unwrap();

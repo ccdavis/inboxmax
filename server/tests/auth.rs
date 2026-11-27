@@ -508,3 +508,60 @@ async fn removing_a_mailbox_disconnects_it_on_every_device() {
         .unwrap();
     assert_eq!(phone_read.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn client_supplied_session_cookie_is_not_hydrated_and_connect_mints_user_session() {
+    let state = state().await;
+    let (cookies, _) = register(&state, "user@example.com").await;
+    let device_cookie = cookies
+        .split("; ")
+        .find(|c| c.starts_with("inboxmax_device="))
+        .unwrap()
+        .to_string();
+
+    // Presenting an arbitrary session token alongside a valid device cookie
+    // must NOT insert that token into the in-memory session store.
+    let forged = format!("{device_cookie}; inboxmax_session=attacker-fixed-token");
+    let status = api_router(state.clone())
+        .oneshot(get_request("/api/auth/status", &forged))
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    assert!(
+        state
+            .sessions
+            .get_user("attacker-fixed-token")
+            .await
+            .is_none()
+    );
+
+    // Connecting a mailbox with that forged session cookie mints a brand-new
+    // server-generated session token bound to the user.
+    let connected = api_router(state.clone())
+        .oneshot(json_request(
+            "POST",
+            "/api/accounts",
+            serde_json::json!({ "email": "work@example.com", "password": "pw", "imap_host": "imap.example.com" }),
+            Some(&forged),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(connected.status(), StatusCode::OK);
+    let updated = merge_cookies(&forged, &connected);
+    assert!(
+        !updated.contains("attacker-fixed-token"),
+        "forged session token must be replaced: {updated}"
+    );
+    let account_id = body_json(connected).await["account"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let emails = api_router(state)
+        .oneshot(get_request(
+            &format!("/api/accounts/{account_id}/emails"),
+            &updated,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(emails.status(), StatusCode::OK);
+}

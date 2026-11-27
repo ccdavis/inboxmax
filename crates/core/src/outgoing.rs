@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
 pub const MAX_RECIPIENTS: usize = 100;
+/// Cap on threading References entries so the header stays bounded.
+const MAX_REFERENCES: usize = 100;
 /// RFC 5322's line limit, which a folded subject stays well within.
 const MAX_SUBJECT_CHARS: usize = 998;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -117,8 +119,8 @@ fn decoded(upload: &AttachmentUpload) -> AppResult<Attachment> {
     })
 }
 
-/// Drop control characters (CR and LF included, so nothing can start a new
-/// header) and trim.
+/// Replace control characters (CR and LF included, so nothing can start a new
+/// header) with spaces and trim.
 fn single_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -149,9 +151,10 @@ fn checked_list(addresses: &[MailAddress]) -> AppResult<Vec<MailAddress>> {
 
 /// A Message-ID without its angle brackets, or None if it is not usable.
 fn bare_message_id(id: &str) -> Option<String> {
-    let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+    let id = id.trim().trim_start_matches('<').trim_end_matches('>').trim();
     let usable = !id.is_empty()
         && id.len() <= 250
+        && id.is_ascii()
         && !id
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'));
@@ -199,6 +202,7 @@ impl OutgoingEmail {
                 .references
                 .iter()
                 .filter_map(|id| bare_message_id(id))
+                .take(MAX_REFERENCES)
                 .collect(),
             from,
             to,
@@ -216,8 +220,16 @@ impl OutgoingEmail {
 
     /// Attach more files (a forward's originals), within the size limit.
     pub fn attach(&mut self, more: Vec<Attachment>) -> AppResult<()> {
+        let current: usize = self.attachments.iter().map(|a| a.data.len()).sum();
+        let added: usize = more.iter().map(|a| a.data.len()).sum();
+        if current.saturating_add(added) > MAX_ATTACHMENT_BYTES {
+            return Err(AppError::BadRequest(format!(
+                "Attachments can total at most {} MB",
+                MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            )));
+        }
         self.attachments.extend(more);
-        check_attachment_size(&self.attachments)
+        Ok(())
     }
 
     /// The message as sent. `keep_bcc` keeps the Bcc header, for the copy

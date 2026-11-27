@@ -23,6 +23,10 @@ fn candidate(filename: &str, copy: usize) -> String {
 /// Write `data` into `dir` under `filename` (made safe), never replacing a
 /// file already there: a taken name gets a number. Returns the path written.
 pub async fn save_new(dir: &Path, filename: &str, data: &[u8]) -> AppResult<PathBuf> {
+    tokio::fs::create_dir_all(dir).await.map_err(|e| {
+        tracing::error!("Could not create Downloads folder {}: {e}", dir.display());
+        AppError::Local("Could not create your Downloads folder".into())
+    })?;
     let filename = safe_filename(filename);
     for copy in 0..MAX_COPIES {
         let path = dir.join(candidate(&filename, copy));
@@ -34,13 +38,18 @@ pub async fn save_new(dir: &Path, filename: &str, data: &[u8]) -> AppResult<Path
             .await
         {
             Ok(mut file) => {
-                let written = file.write_all(data).await.and(file.flush().await);
+                let written = async {
+                    file.write_all(data).await?;
+                    file.flush().await
+                }
+                .await;
                 drop(file);
                 if let Err(e) = written {
                     // No half-written file left behind under the name.
                     let _ = tokio::fs::remove_file(&path).await;
-                    return Err(AppError::Internal(anyhow::anyhow!(
-                        "Could not save {filename}: {e}"
+                    tracing::error!("Could not write {}: {e}", path.display());
+                    return Err(AppError::Local(format!(
+                        "Could not save {filename} to Downloads"
                     )));
                 }
                 mark_from_internet(&path).await;
@@ -48,8 +57,9 @@ pub async fn save_new(dir: &Path, filename: &str, data: &[u8]) -> AppResult<Path
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "Could not save {filename}: {e}"
+                tracing::error!("Could not create {}: {e}", path.display());
+                return Err(AppError::Local(format!(
+                    "Could not save {filename} to Downloads"
                 )));
             }
         }

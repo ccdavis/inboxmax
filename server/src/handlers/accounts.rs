@@ -4,7 +4,7 @@
 
 use crate::AppState;
 use crate::error::{AppError, AppResult};
-use crate::handlers::auth::{ensure_session_token, require_user, session_token};
+use crate::handlers::auth::{ensure_user_session, require_user, session_token};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum_extra::extract::CookieJar;
@@ -17,7 +17,7 @@ pub async fn list_accounts(
 ) -> AppResult<Json<Vec<AccountStatus>>> {
     let user = require_user(&state, &jar).await?;
     let connected = match session_token(&jar) {
-        Some(token) => state.sessions.connected_account_ids(&token).await,
+        Some(token) => state.sessions.connected_account_ids(&token, &user.user_id).await,
         None => Vec::new(),
     };
     let accounts = account::list_accounts(&state.db, &user.user_id)
@@ -42,15 +42,13 @@ pub async fn connect(
     let user = require_user(&state, &jar).await?;
 
     // Rejected logins are limited per user so this endpoint cannot be used to
-    // guess mailbox passwords.
+    // guess mailbox passwords. Successes do not reset this counter so
+    // connecting an attacker-controlled server cannot clear prior failures.
     let limiter_key = format!("connect:{}", user.user_id);
-    state.limiter.check(&limiter_key)?;
+    let _attempt = state.limiter.begin_attempt(&limiter_key)?;
     let outcome =
         match account::connect_account(&state.db, state.mail.as_ref(), &user.user_id, req).await {
-            Ok(outcome) => {
-                state.limiter.reset(&limiter_key);
-                outcome
-            }
+            Ok(outcome) => outcome,
             Err(error) => {
                 if matches!(error, AppError::MailAuth(_)) {
                     state.limiter.record_failure(&limiter_key);
@@ -59,7 +57,7 @@ pub async fn connect(
             }
         };
 
-    let (jar, token) = ensure_session_token(jar);
+    let (jar, token) = ensure_user_session(&state, jar, &user).await;
     let status = AccountStatus {
         id: outcome.account.id.clone(),
         email: outcome.account.email.clone(),

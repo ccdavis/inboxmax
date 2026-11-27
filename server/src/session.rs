@@ -11,7 +11,7 @@ const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DEFAULT_MAX_SESSIONS: usize = 10_000;
 const DEVICE_TOKEN_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
 
-/// App-level user (from registration / device cookie).
+/// App-level user cached in the in-memory session (or loaded from a device cookie).
 #[derive(Debug, Clone)]
 pub struct UserSession {
     pub user_id: String,
@@ -27,12 +27,12 @@ pub struct Session {
     pub accounts: HashMap<String, ConnectedAccount>,
 }
 
-/// Simple in-memory session store keyed by token.
 struct StoredSession {
     session: Session,
     last_used: Instant,
 }
 
+/// In-memory session store keyed by session token, with TTL and capacity limits.
 #[derive(Clone)]
 pub struct SessionStore {
     sessions: Arc<RwLock<HashMap<String, StoredSession>>>,
@@ -84,7 +84,7 @@ impl SessionStore {
             });
         change(&mut stored.session);
         stored.last_used = Instant::now();
-        Self::enforce_capacity(&mut sessions, self.max_sessions);
+        Self::enforce_capacity(&mut sessions, self.max_sessions, token);
     }
 
     pub async fn get_user(&self, token: &str) -> Option<UserSession> {
@@ -98,10 +98,24 @@ impl SessionStore {
             .and_then(|s| s.accounts.get(account_id).cloned())
     }
 
-    /// Ids of the accounts connected in this session.
-    pub async fn connected_account_ids(&self, token: &str) -> Vec<String> {
+    /// Return the signed-in user and connected account from the same session.
+    pub async fn get_user_and_account(
+        &self,
+        token: &str,
+        account_id: &str,
+    ) -> Option<(UserSession, ConnectedAccount)> {
+        let mut sessions = self.sessions.write().await;
+        let session = Self::get_valid(&mut sessions, token, self.ttl)?;
+        let user = session.user.clone()?;
+        let account = session.accounts.get(account_id).cloned()?;
+        Some((user, account))
+    }
+
+    /// Ids of the accounts connected in this session for `user_id`.
+    pub async fn connected_account_ids(&self, token: &str, user_id: &str) -> Vec<String> {
         let mut sessions = self.sessions.write().await;
         Self::get_valid(&mut sessions, token, self.ttl)
+            .filter(|s| s.user.as_ref().is_some_and(|u| u.user_id == user_id))
             .map(|s| s.accounts.keys().cloned().collect())
             .unwrap_or_default()
     }
@@ -131,10 +145,15 @@ impl SessionStore {
         sessions.retain(|_, stored| stored.last_used.elapsed() < ttl);
     }
 
-    fn enforce_capacity(sessions: &mut HashMap<String, StoredSession>, max_sessions: usize) {
+    fn enforce_capacity(
+        sessions: &mut HashMap<String, StoredSession>,
+        max_sessions: usize,
+        keep_token: &str,
+    ) {
         while sessions.len() > max_sessions {
             let Some(oldest) = sessions
                 .iter()
+                .filter(|(token, _)| token.as_str() != keep_token)
                 .min_by_key(|(_, stored)| stored.last_used)
                 .map(|(token, _)| token.clone())
             else {
@@ -220,7 +239,8 @@ pub async fn delete_device_token(db: &SqlitePool, raw_token: &str) -> Result<(),
     Ok(())
 }
 
-/// Keep only the N most recent device tokens for a user, delete the rest.
+/// Purge expired device tokens across all users, and keep only the `keep`
+/// most recently used device tokens for `user_id`.
 pub async fn cleanup_device_tokens(
     db: &SqlitePool,
     user_id: &str,
@@ -283,7 +303,7 @@ mod tests {
         store.add_account("token", account("a")).await;
         store.add_account("token", account("b")).await;
 
-        let mut ids = store.connected_account_ids("token").await;
+        let mut ids = store.connected_account_ids("token", "one").await;
         ids.sort();
         assert_eq!(ids, ["a", "b"]);
         assert!(store.get_user("token").await.is_some(), "user survives");

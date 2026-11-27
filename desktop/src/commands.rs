@@ -79,6 +79,7 @@ pub async fn connect_demo(state: State<'_, DesktopState>) -> AppResult<ConnectRe
     )
     .await?;
     fake_mail::reset_demo(&state.db, &response.account.id).await?;
+    state.watcher_wake.notify_one();
     Ok(response)
 }
 
@@ -259,7 +260,7 @@ pub async fn move_email(
     mailbox::move_email(&state.db, state.mail.as_ref(), &account, uid, to).await
 }
 
-/// Undo a move.
+/// Move a message from Trash, Archive, or Junk back to the inbox (Undo or Move to Inbox).
 #[tauri::command]
 pub async fn restore_email(
     state: State<'_, DesktopState>,
@@ -268,13 +269,34 @@ pub async fn restore_email(
     message_id: String,
 ) -> AppResult<Restored> {
     let account = state.require_account(&account_id).await?;
-    let restored = mailbox::restore_email(state.mail.as_ref(), &account, from, &message_id).await?;
-    state
-        .restored
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(message_id, std::time::Instant::now());
-    Ok(restored)
+    let bare_id = message_id
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_string();
+    // Record before moving so a concurrent watcher poll cannot report the
+    // restored message as new mail.
+    if !bare_id.is_empty() {
+        state
+            .restored
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(bare_id.clone(), std::time::Instant::now());
+    }
+    match mailbox::restore_email(state.mail.as_ref(), &account, from, &message_id).await {
+        Ok(restored) => Ok(restored),
+        Err(err) => {
+            if !bare_id.is_empty() {
+                state
+                    .restored
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&bare_id);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -289,9 +311,10 @@ fn download_dir(app: &tauri::AppHandle) -> AppResult<std::path::PathBuf> {
     if let Some(dir) = crate::test_setting("INBOXMAX_DOWNLOAD_DIR") {
         return Ok(dir.into());
     }
-    app.path()
-        .download_dir()
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("There is no Downloads folder: {e}")))
+    app.path().download_dir().map_err(|e| {
+        tracing::error!("There is no Downloads folder: {e}");
+        AppError::Local("Could not find your Downloads folder".into())
+    })
 }
 
 /// Save an attachment in the Downloads folder, never over an existing file.
@@ -349,9 +372,10 @@ pub async fn show_in_folder(app: tauri::AppHandle, path: String) -> AppResult<()
             "Only saved attachments can be shown".into(),
         ));
     }
-    app.opener()
-        .reveal_item_in_dir(&path)
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Could not show the file: {e}")))
+    app.opener().reveal_item_in_dir(&path).map_err(|e| {
+        tracing::error!("Could not show {}: {e}", path.display());
+        AppError::Local("Could not open your Downloads folder".into())
+    })
 }
 
 /// The address book, or with a query, suggestions whose address or name
@@ -423,16 +447,18 @@ pub async fn forget_email(
 /// Open a link from an email in the system browser. Only web and mail links
 /// are allowed, so message content cannot launch local files or programs.
 #[tauri::command]
-pub fn open_external(app: tauri::AppHandle, url: String) -> AppResult<()> {
-    let scheme = url
-        .split_once(':')
-        .map(|(scheme, _)| scheme.to_ascii_lowercase());
-    if !matches!(scheme.as_deref(), Some("http" | "https" | "mailto")) {
+pub async fn open_external(app: tauri::AppHandle, url: String) -> AppResult<()> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let valid_scheme =
+        lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:");
+    if !valid_scheme || trimmed.chars().any(char::is_control) {
         return Err(AppError::BadRequest(
             "Only web and email links can be opened".into(),
         ));
     }
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Could not open the link: {e}")))
+    app.opener().open_url(trimmed, None::<&str>).map_err(|e| {
+        tracing::error!("Could not open link {trimmed}: {e}");
+        AppError::Local("Could not open that link".into())
+    })
 }

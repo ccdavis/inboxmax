@@ -31,8 +31,14 @@ export default function Dialog({ title, onClose, closeDisabled = false, onKeyDow
     return () => {
       // After the page behind stops being inert.
       setTimeout(() => {
-        if (opener instanceof HTMLElement && opener.isConnected && !document.querySelector('[role="dialog"]')) {
+        if (document.querySelector('[role="dialog"]')) return;
+        if (opener instanceof HTMLElement && opener.isConnected && !opener.closest('[inert]')) {
           opener.focus();
+        } else {
+          // If the opener lived inside a closed mobile drawer, move focus to
+          // the sidebar toggle or main heading instead of dropping to body.
+          const fallback = document.querySelector('[aria-controls="sidebar"], main h1, main h2');
+          fallback?.focus();
         }
       }, 0);
     };
@@ -80,7 +86,7 @@ export default function Dialog({ title, onClose, closeDisabled = false, onKeyDow
             data-dialog-close
             onClick={onClose}
             disabled={closeDisabled}
-            className="rounded p-1.5 text-ink-muted hover:bg-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="rounded p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             aria-label="Close"
           >
             <span aria-hidden="true">✕</span>

@@ -24,26 +24,21 @@ function field(addresses = [], text = '') {
 
 /** Attachments as the dialog keeps them, each with a key for the list. */
 function keyed(attachments = []) {
-  return attachments.map((a, i) => ({ ...a, key: a.data ? `saved-${i}` : `original-${a.index}` }));
+  return attachments.map((a, i) => ({ ...a, key: a.data != null ? `saved-${i}` : `original-${a.index}` }));
 }
 
 /**
- * Write and send a message, as a dialog over the inbox so nothing else can
- * be clicked away to while it is open.
+ * Modal composer over the inbox.
  *
- * `initial` pre-fills it: a reply or forward ({ to, cc, bcc, subject, body,
- * in_reply_to, references, focus: 'to' | 'body' }, and for a forward the
- * original's `attachments` and `forward_uid`), or a saved draft, whose
- * content is what this dialog saves (the same fields plus `pending` text
- * still in the recipient boxes).
- *
- * With `onSaveDraft(content)`, the message is saved as the user writes and
- * closing keeps it as a draft; Discard asks, then calls `onDeleteDraft`.
- * Without it, closing a written message asks before discarding.
- * `onSend(request)` sends and resolves to the receipt; `onSent(receipt,
- * request)` follows. `onClose({ draftSaved })` says whether a draft remains.
- * `suggestContacts(query)` resolves to address-book entries to suggest.
- * `warnBeforeLeaving` asks before the page is left with unsaved writing.
+ * - `initial`: pre-filled fields (`to`, `cc`, `bcc`, `subject`, `body`, `pending`,
+ *   `in_reply_to`, `references`, `focus: 'to' | 'body'`, plus `attachments`,
+ *   `forward_uid`, and `forward_folder` when forwarding).
+ * - `onSaveDraft(content)` / `onDeleteDraft()`: autosave drafts as the user
+ *   types; closing keeps the draft, while Discard asks before deleting it.
+ * - `onSend(request)` / `onSent(receipt, request)`: send and handle the receipt.
+ * - `onClose({ draftSaved })`: closes the dialog.
+ * - `suggestContacts(query)`: address-book autocomplete callback.
+ * - `warnBeforeLeaving`: prompts via `beforeunload` if there are unsaved edits.
  */
 export default function ComposeDialog({
   from,
@@ -117,7 +112,9 @@ export default function ComposeDialog({
   const savedSignature = useRef(signature);
   const hasDraft = useRef(fromDraft);
   const saving = useRef(Promise.resolve());
+  const saveSeq = useRef(0);
   const sending = useRef(false);
+  const closing = useRef(false);
   const dirty = signature !== initialSignature.current;
   const unsaved = signature !== savedSignature.current;
 
@@ -150,50 +147,63 @@ export default function ComposeDialog({
   });
   const contentRef = useRef(content);
   contentRef.current = content;
+  const onSaveDraftRef = useRef(onSaveDraft);
+  onSaveDraftRef.current = onSaveDraft;
+  const hasDraftSaving = Boolean(onSaveDraft);
 
   /** Save the draft now; resolves to whether it worked. */
   const saveDraft = useCallback(() => {
-    if (!onSaveDraft || sending.current) return Promise.resolve(false);
+    if (!onSaveDraftRef.current || sending.current) return Promise.resolve(false);
     const saved = signature;
+    const seq = ++saveSeq.current;
     setDraftState('saving');
     const attempt = saving.current
       .catch(() => undefined)
-      .then(() => onSaveDraft(contentRef.current()))
       .then(() => {
+        if (sending.current || !onSaveDraftRef.current) return false;
+        return onSaveDraftRef.current(contentRef.current()).then(() => true);
+      })
+      .then((didSave) => {
+        if (!didSave) return false;
         savedSignature.current = saved;
         hasDraft.current = true;
-        setDraftState('saved');
-        setDraftError(null);
+        if (seq === saveSeq.current) {
+          setDraftState('saved');
+          setDraftError(null);
+        }
         return true;
       })
       .catch((caught) => {
-        setDraftState({ error: caught.message });
-        setDraftError(caught.message);
+        if (seq === saveSeq.current) {
+          setDraftState({ error: caught.message });
+          setDraftError(caught.message);
+        }
         return false;
       });
     saving.current = attempt;
     return attempt;
-  }, [onSaveDraft, signature]);
+  }, [signature]);
 
-  // Leaving the page with something unsaved: save it, and let the browser
-  // ask first. (The desktop app's window has no such question.)
+  // Leaving the page with something unsaved: save it (if drafts are enabled),
+  // and let the browser ask first. (The desktop app's window has no such prompt.)
+  const hasUnsavedWork = hasDraftSaving ? unsaved : dirty;
   useEffect(() => {
-    if (!warnBeforeLeaving || !onSaveDraft || !unsaved) return undefined;
+    if (!warnBeforeLeaving || !hasUnsavedWork) return undefined;
     const warn = (e) => {
-      saveDraft();
+      if (hasDraftSaving) saveDraft();
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [warnBeforeLeaving, onSaveDraft, unsaved, saveDraft]);
+  }, [warnBeforeLeaving, hasDraftSaving, hasUnsavedWork, saveDraft]);
 
   // Save a little while after each change.
   useEffect(() => {
-    if (!onSaveDraft || !unsaved || busy) return undefined;
+    if (!hasDraftSaving || !unsaved || busy) return undefined;
     const timer = setTimeout(saveDraft, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [onSaveDraft, unsaved, busy, saveDraft]);
+  }, [hasDraftSaving, unsaved, busy, saveDraft]);
 
   const addFiles = async (fileList) => {
     const added = [...fileList];
@@ -222,24 +232,36 @@ export default function ComposeDialog({
 
   /** ✕ and Escape: keep the message as a draft, or (without drafts) ask. */
   const requestClose = async () => {
-    if (busy) return;
+    if (busy || closing.current) return;
     if (!onSaveDraft) {
       if (dirty) setConfirming('discard');
       else onClose({ draftSaved: false });
       return;
     }
-    if (unsaved && !(await saveDraft())) return;
+    if (unsaved) {
+      closing.current = true;
+      setBusy(true);
+      const ok = await saveDraft();
+      closing.current = false;
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+    }
     onClose({ draftSaved: hasDraft.current });
   };
 
   /** The Discard button: throw the message (and any draft of it) away. */
   const requestDiscard = () => {
-    if (busy) return;
+    if (busy || closing.current) return;
     if (dirty || hasDraft.current) setConfirming('discard');
     else onClose({ draftSaved: false });
   };
 
   const discard = async () => {
+    if (busy || closing.current) return;
+    closing.current = true;
+    setBusy(true);
     sending.current = true; // no more saves
     await saving.current.catch(() => undefined);
     if (hasDraft.current && onDeleteDraft) {
@@ -247,6 +269,8 @@ export default function ComposeDialog({
         await onDeleteDraft();
       } catch (caught) {
         sending.current = false;
+        closing.current = false;
+        setBusy(false);
         answer(discardRef);
         setError(`Could not delete the draft: ${caught.message}`);
         return;
@@ -259,8 +283,9 @@ export default function ComposeDialog({
   const setFieldError = (key) => (message) => setFieldErrors((current) => ({ ...current, [key]: message }));
 
   const send = async ({ allowEmptySubject = false } = {}) => {
-    if (busy) return;
+    if (busy || closing.current) return;
     setError(null);
+    setFieldErrors({});
     // Anything still typed in a recipient box counts.
     const committed = {};
     for (const [key] of FIELDS) {
@@ -294,7 +319,7 @@ export default function ComposeDialog({
       in_reply_to: initial.in_reply_to ?? null,
       references: initial.references ?? [],
       attachments: files
-        .filter((f) => f.data)
+        .filter((f) => f.data != null)
         .map(({ filename, content_type, data }) => ({ filename, content_type, data })),
       forward: files.some((f) => f.data == null)
         ? {
@@ -323,7 +348,7 @@ export default function ComposeDialog({
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      send();
+      if (!confirming) send();
     } else if (e.key === 'Escape' && !e.defaultPrevented) {
       // Escape answers an open question first; otherwise it closes.
       e.preventDefault();
@@ -362,9 +387,10 @@ export default function ComposeDialog({
           if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
         }}
         onDrop={(e) => {
-          // Not while sending: the message has already been put together.
-          if (!e.dataTransfer?.files?.length || busy) return;
+          if (!e.dataTransfer?.files?.length) return;
+          // Always prevent default so dropping a file while sending cannot navigate away.
           e.preventDefault();
+          if (busy) return;
           addFiles(e.dataTransfer.files);
         }}
         onSubmit={(e) => {
@@ -390,7 +416,7 @@ export default function ComposeDialog({
               trailing={key === 'to' ? toggles : null}
             />
           ))}
-          <div className="flex items-center gap-2 border-b border-line py-1.5">
+          <div className="flex items-center gap-2 border-b border-line focus-within:border-accent py-1.5 transition-colors">
             <label htmlFor={subjectId} className="w-12 shrink-0 text-sm text-ink-muted">Subject</label>
             <input
               id={subjectId}
@@ -413,7 +439,8 @@ export default function ComposeDialog({
                 <button
                   type="button"
                   onClick={() => removeFile(file.key)}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  disabled={busy}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   aria-label={`Remove attachment ${file.filename}`}
                 >
                   <span aria-hidden="true">×</span>
@@ -429,7 +456,7 @@ export default function ComposeDialog({
           ref={bodyRef}
           value={body}
           onChange={(e) => setBody(e.target.value)}
-          className="min-h-[12rem] flex-1 resize-none bg-surface px-4 py-3 text-sm text-ink focus:outline-none"
+          className="min-h-[12rem] flex-1 resize-none bg-surface px-4 py-3 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
         />
 
         <div className="border-t border-line px-4 py-3">
@@ -447,15 +474,15 @@ export default function ComposeDialog({
               <span id={promptId} className="mr-auto text-sm text-ink">
                 {hasDraft.current ? 'Discard this message and delete its draft?' : 'Discard this message?'}
               </span>
-              <button type="button" onClick={() => answer(discardRef)} className={SECONDARY_BUTTON}>Keep editing</button>
-              <button type="button" onClick={discard} className="px-3 py-2 text-sm font-medium rounded-lg text-white bg-red-600 hover:bg-red-700 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
+              <button type="button" onClick={() => answer(discardRef)} disabled={busy} className={`${SECONDARY_BUTTON} disabled:opacity-50`}>Keep editing</button>
+              <button type="button" onClick={discard} disabled={busy} className="px-3 py-2 text-sm font-medium rounded-lg text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
                 Discard
               </button>
             </div>
           ) : confirming === 'no-subject' ? (
             <div ref={promptRef} role="group" aria-labelledby={promptId} className="flex flex-wrap items-center justify-end gap-2">
               <span id={promptId} className="mr-auto text-sm text-ink">Send without a subject?</span>
-              <button type="button" onClick={() => answer(subjectRef)} className={SECONDARY_BUTTON}>Add a subject</button>
+              <button type="button" onClick={() => answer(subjectRef)} disabled={busy} className={`${SECONDARY_BUTTON} disabled:opacity-50`}>Add a subject</button>
               <button type="button" onClick={() => send({ allowEmptySubject: true })} disabled={busy} className={PRIMARY_BUTTON}>
                 Send anyway
               </button>

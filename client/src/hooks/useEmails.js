@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import * as api from '../api';
 
 const SINCE_PREFIX = 'inboxmax_since:';
@@ -51,12 +51,25 @@ export function useEmails(accountKey) {
   const manualWatermarkRef = useRef(false);
   const cursorRef = useRef({ accountKey: null, since: null });
   const watermarkQueueRef = useRef(Promise.resolve());
+  // Incremented on each local watermark update so an older in-flight fetch
+  // cannot revert the marker backwards.
+  const watermarkVersionRef = useRef(0);
   const fetchRequestRef = useRef(0);
   const searchRequestRef = useRef(0);
+
+  // Cancel any in-flight fetch when the active mailbox changes or locks.
+  useEffect(() => {
+    fetchRequestRef.current += 1;
+    if (!accountKey) {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [accountKey]);
 
   const fetchEmails = useCallback(async () => {
     if (!accountKey) return;
     const requestId = ++fetchRequestRef.current;
+    const watermarkVersion = watermarkVersionRef.current;
     const key = storageKey(accountKey);
     if (cursorRef.current.accountKey !== accountKey) {
       // Switched mailbox: never show one account's emails under another.
@@ -67,6 +80,7 @@ export function useEmails(accountKey) {
       setEmails([]);
       setWatermarkUid(null);
       setLastOpen(null);
+      setRefreshing(false);
     }
     const memorySince = cursorRef.current.since;
     const effectiveSince = isUsableCursor(memorySince) ? memorySince : readStoredSince(key);
@@ -89,8 +103,11 @@ export function useEmails(accountKey) {
           // Storage is an optional optimization.
         }
       }
-      watermarkRef.current = data.watermark_uid ?? null;
-      setWatermarkUid(watermarkRef.current);
+      // Keep any watermark moved locally while this fetch was in flight.
+      if (watermarkVersion === watermarkVersionRef.current) {
+        watermarkRef.current = data.watermark_uid ?? null;
+        setWatermarkUid(watermarkRef.current);
+      }
     } catch (caught) {
       // Tag the failure with its mailbox so callers can tell which one broke.
       if (requestId === fetchRequestRef.current) setError(Object.assign(caught, { accountId: accountKey }));
@@ -106,6 +123,7 @@ export function useEmails(accountKey) {
     // The loaded emails must belong to this mailbox: after a mailbox is
     // locked (accountKey null) they are still the previous one's.
     if (!accountKey || cursorRef.current.accountKey !== accountKey) return Promise.resolve();
+    watermarkVersionRef.current += 1;
     watermarkRef.current = uid;
     setWatermarkUid(uid);
     const save = watermarkQueueRef.current
@@ -113,7 +131,11 @@ export function useEmails(accountKey) {
       .then(() => api.setWatermark(accountKey, uid));
     watermarkQueueRef.current = save;
     return save.catch((caught) => {
-      setError(new Error(`Could not save the last-seen marker: ${caught.message}`));
+      if (cursorRef.current.accountKey !== accountKey) return;
+      const err = new Error(`Could not save the last-seen marker: ${caught.message}`);
+      if (caught.status != null) err.status = caught.status;
+      err.accountId = accountKey;
+      setError(err);
     });
   }, [accountKey]);
 
@@ -157,8 +179,17 @@ export function useEmails(accountKey) {
   /** Reload after the mailbox's state was reset elsewhere (the demo starting over). */
   const reload = useCallback(() => {
     manualWatermarkRef.current = false;
+    cursorRef.current = { accountKey: cursorRef.current.accountKey, since: null };
+    const key = storageKey(accountKey);
+    if (key) {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        // Storage is optional.
+      }
+    }
     return fetchEmails();
-  }, [fetchEmails]);
+  }, [accountKey, fetchEmails]);
 
   const search = useCallback(async (query) => {
     const requestId = ++searchRequestRef.current;

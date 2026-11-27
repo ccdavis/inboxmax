@@ -400,6 +400,33 @@ describe('inbox page', () => {
       expect(api.saveDraft).toHaveBeenCalledWith('work', expect.stringMatching(/^[0-9a-f-]{36}$/), expect.objectContaining({ body: 'Later' }));
       expect(await screen.findByRole('button', { name: 'No recipients: (no subject)' })).toBeInTheDocument();
     });
+
+    it('shows Cc and Bcc recipients on drafts with no To header', async () => {
+      api.listDrafts.mockResolvedValue([
+        { ...DRAFT, to: [], cc: [{ name: 'Bob', email: 'bob@x.example' }], bcc: [{ name: null, email: 'quiet@x.example' }] },
+      ]);
+      renderInbox();
+      expect(await screen.findByRole('button', { name: 'Bob, quiet@x.example: Plans' })).toBeInTheDocument();
+    });
+
+    it('marks a non-active mailbox when new mail arrives and clears it on switch', async () => {
+      let notify;
+      api.onNewMail.mockImplementation((cb) => {
+        notify = cb;
+        return () => {};
+      });
+      api.listAccounts.mockResolvedValue([WORK, HOME]);
+      renderInbox();
+      await screen.findByText('Thirty');
+      await act(async () => notify('home'));
+
+      const mailboxes = screen.getByRole('complementary');
+      const homeBtn = within(mailboxes).getByRole('button', { name: 'home@example.com (new mail)' });
+      expect(homeBtn).toBeInTheDocument();
+
+      await act(async () => homeBtn.click());
+      expect(within(mailboxes).getByRole('button', { name: 'home@example.com' })).toBeInTheDocument();
+    });
   });
 
   describe('compose', () => {
@@ -548,7 +575,7 @@ describe('inbox page', () => {
       // Over the limit, Save is off before asking the server.
       fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'x'.repeat(2001) } });
       expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
-      expect(dialog).toHaveTextContent('1 characters over the limit of 2000.');
+      expect(dialog).toHaveTextContent('1 character over the limit of 2000.');
     });
   });
 

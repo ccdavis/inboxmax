@@ -19,6 +19,7 @@ function matches(contact, filter) {
 
 function ContactRow({ contact, onRename, onDelete }) {
   const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
   const inputId = useId();
   const label = formatAddress(contact);
   // Saving or cancelling a rename puts focus back on Edit.
@@ -32,35 +33,55 @@ function ContactRow({ contact, onRename, onDelete }) {
   if (draft != null) {
     const save = async (e) => {
       e.preventDefault();
-      if (await onRename(contact, draft)) setDraft(null);
+      if (busy) return;
+      setBusy(true);
+      try {
+        if (await onRename(contact, draft)) setDraft(null);
+      } finally {
+        setBusy(false);
+      }
     };
     return (
       <li className="px-4 py-2">
-        <form onSubmit={save} className="flex flex-wrap items-center gap-2">
+        <form
+          onSubmit={save}
+          onKeyDown={(e) => {
+            // Escape anywhere in the inline edit cancels it, not the whole dialog.
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!busy) setDraft(null);
+            }
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
           <label htmlFor={inputId} className="sr-only">Name for {contact.email}</label>
           <input
             id={inputId}
             autoFocus
+            disabled={busy}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              // Escape cancels the edit, not the whole dialog.
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                setDraft(null);
-              }
-            }}
             placeholder="Name"
             className={`${INPUT} flex-1`}
           />
           <span className="text-sm text-ink-muted break-all">&lt;{contact.email}&gt;</span>
-          <button type="submit" className={SMALL_BUTTON}>Save</button>
-          <button type="button" onClick={() => setDraft(null)} className={SMALL_BUTTON}>Cancel</button>
+          <button type="submit" disabled={busy} className={`${SMALL_BUTTON} disabled:opacity-50`}>Save</button>
+          <button type="button" disabled={busy} onClick={() => setDraft(null)} className={`${SMALL_BUTTON} disabled:opacity-50`}>Cancel</button>
         </form>
       </li>
     );
   }
+
+  const handleDelete = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onDelete(contact);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <li className="flex items-center gap-3 px-4 py-2 hover:bg-hover">
@@ -75,10 +96,10 @@ function ContactRow({ contact, onRename, onDelete }) {
           sent {contact.times_sent}×
         </span>
       )}
-      <button ref={editRef} type="button" onClick={() => setDraft(contact.name ?? '')} className={SMALL_BUTTON} aria-label={`Edit ${label}`}>
+      <button ref={editRef} type="button" disabled={busy} onClick={() => setDraft(contact.name ?? '')} className={`${SMALL_BUTTON} disabled:opacity-50`} aria-label={`Edit ${label}`}>
         Edit
       </button>
-      <button type="button" onClick={() => onDelete(contact)} className={`${SMALL_BUTTON} hover:text-danger-ink`} aria-label={`Delete ${label}`}>
+      <button type="button" disabled={busy} onClick={handleDelete} className={`${SMALL_BUTTON} hover:text-danger-ink disabled:opacity-50`} aria-label={`Delete ${label}`}>
         Delete
       </button>
     </li>
@@ -101,12 +122,17 @@ export default function AddressBookDialog({ onClose }) {
   const nameId = useId();
   const emailId = useId();
 
+  const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      setContacts(await api.listContacts());
+      const next = await api.listContacts();
+      if (seq === loadSeqRef.current) setContacts(next);
     } catch (caught) {
-      setError(`Could not load the address book: ${caught.message}`);
-      setContacts((current) => current ?? []);
+      if (seq === loadSeqRef.current) {
+        setError(`Could not load the address book: ${caught.message}`);
+        setContacts((current) => current ?? []);
+      }
     }
   }, []);
 

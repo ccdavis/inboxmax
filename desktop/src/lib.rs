@@ -19,7 +19,7 @@ use tauri::Manager;
 /// The database lives in the per-user app data directory unless
 /// INBOXMAX_DATA_DIR overrides it (used by tests and for portable installs).
 fn database_path(app: &tauri::App) -> anyhow::Result<PathBuf> {
-    let dir = match std::env::var_os("INBOXMAX_DATA_DIR") {
+    let dir = match std::env::var_os("INBOXMAX_DATA_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => app.path().app_data_dir()?,
     };
@@ -92,10 +92,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("main")
-                && let Err(e) = fit_to_screen(&window)
-            {
-                tracing::warn!("Could not size the window: {e}");
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(e) = fit_to_screen(&window) {
+                    tracing::warn!("Could not size the window: {e}");
+                }
+                let _ = window.show();
             }
             let path = database_path(app)?;
             let state = tauri::async_runtime::block_on(async {

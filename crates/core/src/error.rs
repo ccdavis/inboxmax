@@ -28,6 +28,10 @@ pub enum AppError {
     #[error("The mail server rejected this email and password: {0}")]
     MailAuth(String),
 
+    /// A local OS or filesystem operation failed (desktop app).
+    #[error("{0}")]
+    Local(String),
+
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -45,7 +49,7 @@ impl AppError {
             AppError::MailAuth(_) | AppError::BadRequest(_) => 400,
             AppError::Conflict(_) => 409,
             AppError::Imap(_) => 502,
-            AppError::Database(_) | AppError::Internal(_) => 500,
+            AppError::Local(_) | AppError::Database(_) | AppError::Internal(_) => 500,
         }
     }
 

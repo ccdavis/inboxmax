@@ -2,8 +2,9 @@ import { useId, useState } from 'react';
 import DisclosureHeader from './DisclosureHeader';
 
 function recipients(draft) {
-  if (!draft.to?.length) return 'No recipients';
-  return draft.to.map((a) => a.name || a.email).join(', ');
+  const all = [...(draft.to ?? []), ...(draft.cc ?? []), ...(draft.bcc ?? [])];
+  if (!all.length) return 'No recipients';
+  return all.map((a) => a.name || a.email).join(', ');
 }
 
 /** Messages being written in this mailbox; choosing one reopens it. */

@@ -10,7 +10,7 @@ name = "inboxmax_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# Serve the generated demo mailbox when INBOXMAX_FAKE_MAIL=1 (development and tests).
+# Serve the fake mailbox for all accounts when INBOXMAX_FAKE_MAIL=1 (development and tests).
 fake-mail = ["inboxmax-core/fake-mail"]
 
 [build-dependencies]

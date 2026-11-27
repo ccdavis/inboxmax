@@ -1,5 +1,5 @@
-//! Mail accounts: normalizing addresses, verifying and saving IMAP
-//! connections, and listing or removing the accounts a user owns.
+//! Mail accounts: normalizing addresses, resolving and saving IMAP/SMTP
+//! connection settings, and listing or removing the accounts a user owns.
 
 use crate::config::{DEFAULT_SMTP_PORT, detect_provider, guess_provider};
 use crate::error::{AppError, AppResult};
@@ -106,7 +106,7 @@ pub struct ConnectRequest {
 pub struct Connection {
     pub credentials: MailCredentials,
     pub smtp: SmtpServer,
-    /// Settings came from a recognized provider rather than a guess or override.
+    /// Host settings came from a recognized provider rather than a guess or host override.
     pub provider_detected: bool,
 }
 
@@ -114,13 +114,13 @@ pub struct Connection {
 #[derive(Serialize)]
 pub struct ConnectResponse {
     pub account: AccountStatus,
-    /// Settings came from a recognized provider rather than a guess or override.
+    /// Host settings came from a recognized provider rather than a guess or host override.
     pub provider_detected: bool,
 }
 
 pub struct ConnectOutcome {
     pub account: ConnectedAccount,
-    /// Settings came from a recognized provider rather than a guess or override.
+    /// Host settings came from a recognized provider rather than a guess or host override.
     pub provider_detected: bool,
 }
 
@@ -218,17 +218,20 @@ pub async fn save_account(
     credentials: &MailCredentials,
     smtp: &SmtpServer,
 ) -> AppResult<String> {
-    // The conditional upsert makes ownership enforcement atomic.
-    let result = sqlx::query(
+    // The conditional upsert makes ownership enforcement atomic and returns the
+    // canonical account id in a single statement.
+    let id: Option<String> = sqlx::query_scalar(
         "INSERT INTO accounts (id, email, imap_host, imap_port, smtp_host, smtp_port, user_id)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET
+           email = excluded.email,
            imap_host = excluded.imap_host,
            imap_port = excluded.imap_port,
            smtp_host = excluded.smtp_host,
            smtp_port = excluded.smtp_port,
            user_id = excluded.user_id
-         WHERE accounts.user_id IS NULL OR accounts.user_id = excluded.user_id",
+         WHERE accounts.user_id IS NULL OR accounts.user_id = excluded.user_id
+         RETURNING id",
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(&credentials.email)
@@ -237,20 +240,12 @@ pub async fn save_account(
     .bind(&smtp.host)
     .bind(i64::from(smtp.port))
     .bind(owner_user_id)
-    .execute(db)
+    .fetch_optional(db)
     .await?;
 
-    if result.rows_affected() == 0 {
-        return Err(AppError::Conflict(
-            "This email account is already linked to a different user".into(),
-        ));
-    }
-
-    let (id,): (String,) = sqlx::query_as("SELECT id FROM accounts WHERE email = ? COLLATE NOCASE")
-        .bind(&credentials.email)
-        .fetch_one(db)
-        .await?;
-    Ok(id)
+    id.ok_or_else(|| {
+        AppError::Conflict("This email account is already linked to a different user".into())
+    })
 }
 
 /// Accounts owned by a user, in the order they were added.

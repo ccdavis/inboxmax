@@ -20,17 +20,23 @@ export function isToday(dateStr, now = new Date()) {
 export function formatTime(dateStr, { now = new Date(), locale } = {}) {
   if (!dateStr) return '';
   const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '';
   const daysAgo = calendarDaysAgo(d, now);
   if (daysAgo <= 0) {
     return d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
   }
   if (daysAgo === 1) return 'Yesterday';
+  if (d.getFullYear() !== now.getFullYear()) {
+    return d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
   return d.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
 }
 
 export function formatFullDate(dateStr, { locale } = {}) {
   if (!dateStr) return '';
-  return new Date(dateStr).toLocaleString(locale, {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(locale, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',

@@ -31,6 +31,13 @@ pub fn detect_provider(email: &str) -> Option<ProviderConfig> {
         }
         "yahoo.com" | "ymail.com" => known("imap.mail.yahoo.com", "smtp.mail.yahoo.com"),
         "icloud.com" | "me.com" | "mac.com" => known("imap.mail.me.com", "smtp.mail.me.com"),
+        "fastmail.com"
+        | "fastmail.fm"
+        | "fastmail.org"
+        | "fastmail.net"
+        | "fastmail.us"
+        | "fastmail.uk"
+        | "fastmail.co.uk" => known("imap.fastmail.com", "smtp.fastmail.com"),
         "aol.com" => known("imap.aol.com", "smtp.aol.com"),
         _ => None,
     }
@@ -67,6 +74,11 @@ mod tests {
         assert_eq!(
             (gmail.imap_host.as_str(), gmail.smtp_host.as_str()),
             ("imap.gmail.com", "smtp.gmail.com")
+        );
+        let fastmail = detect_provider("user@fastmail.fm").unwrap();
+        assert_eq!(
+            (fastmail.imap_host.as_str(), fastmail.smtp_host.as_str()),
+            ("imap.fastmail.com", "smtp.fastmail.com")
         );
         assert!(detect_provider("user@example.com").is_none());
         let guess = guess_provider("user@Example.com").unwrap();

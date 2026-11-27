@@ -26,6 +26,7 @@ export default function SidePanel({
   emails,
   remembered,
   selectedUid,
+  searchResetKey = 0,
   onSearch,
   onClearSearch,
   onForget,
@@ -36,7 +37,7 @@ export default function SidePanel({
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      <SearchBox onSearch={onSearch} onClear={onClearSearch} />
+      <SearchBox key={searchResetKey} onSearch={onSearch} onClear={onClearSearch} />
 
       <nav className="flex-1 overflow-y-auto" aria-label="Browse emails">
         {accounts && <AccountList {...accounts} />}

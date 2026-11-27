@@ -54,6 +54,17 @@ describe('http transport', () => {
     await http.connectAccount({ email: 'a@example.com', password: 'pw', remember: true });
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ email: 'a@example.com', password: 'pw' });
   });
+
+  it('surfaces HTTP errors when downloading an attachment', async () => {
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Attachment not found' }), { status: 404 }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    await expect(http.downloadAttachment('a1', 12, 0)).rejects.toMatchObject({
+      status: 404,
+      message: 'Attachment not found',
+    });
+  });
 });
 
 describe('tauri transport', () => {

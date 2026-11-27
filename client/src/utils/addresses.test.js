@@ -33,6 +33,15 @@ describe('addresses', () => {
     expect(invalid).toEqual(['not an address', '<also bad>', 'missing@']);
   });
 
+  it('handles escaped quotes inside quoted display names', () => {
+    const { addresses, invalid } = parseAddresses('"O\\"Connor, Pat" <pat@x.example>, b@x.example');
+    expect(addresses).toEqual([
+      { name: 'O"Connor, Pat', email: 'pat@x.example' },
+      { name: null, email: 'b@x.example' },
+    ]);
+    expect(invalid).toEqual([]);
+  });
+
   it('ignores empty pieces', () => {
     expect(parseAddresses(' , ;\n')).toEqual({ addresses: [], invalid: [] });
     expect(parseAddresses('<a@x.example>').addresses).toEqual([{ name: null, email: 'a@x.example' }]);

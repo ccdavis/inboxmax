@@ -1,6 +1,6 @@
-// Print the accessibility tree (AT-SPI, what Orca reads) of the inbox and
-// reader screens, driving the app through WebDriver. Linux only; see
-// desktop/README.md for how to run it.
+// Print the accessibility tree (AT-SPI, what Orca reads) of the connect,
+// inbox, and reader screens, driving the app through WebDriver. Linux only;
+// see desktop/README.md for how to run it.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,5 +44,5 @@ try {
   dump('reader', ['article', 'heading', 'link', 'push button', 'paragraph', 'list', 'list item']);
 } finally {
   await session.close();
-  driver.stop();
+  await driver.stop();
 }

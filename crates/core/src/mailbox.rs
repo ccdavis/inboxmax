@@ -1,5 +1,6 @@
-//! Inbox operations on one connected account: the "since last open" email
-//! window, the last-seen watermark, search, and remembered (bookmarked) emails.
+//! Mailbox operations on one connected account: the "since last open" email
+//! window, last-seen watermark, search, remembered bookmarks, folders, moving
+//! and restoring mail, attachments, and sending.
 //! The web and desktop front ends expose these unchanged.
 
 use crate::account::ConnectedAccount;
@@ -41,11 +42,12 @@ pub struct RememberRequest {
     pub date: Option<i64>,
 }
 
-/// Calculate the effective `since` timestamp for email listing: an explicit
-/// cursor wins; else, for a last visit in the past week, everything since then
-/// plus the day before it, so the mail already seen by then (the last-seen
-/// marker and what came before it) is still shown below the new mail. Else
-/// the last day.
+/// Calculate the effective `since` timestamp (ms) for email listing:
+/// - explicit `param_since` if provided;
+/// - else if `last_open` is within the last 7 days, `last_open - 1 day`
+///   clamped to `now_ms - 7 days` (so recently seen mail stays visible below
+///   new mail);
+/// - else `now_ms - 1 day`.
 pub fn calculate_since_ms(param_since: Option<i64>, last_open: Option<i64>, now_ms: i64) -> i64 {
     param_since.unwrap_or_else(|| {
         if let Some(lo) = last_open
@@ -92,9 +94,12 @@ pub async fn list_emails(
         ));
     }
     let since_ms = calculate_since_ms(since, last_open, now_ms);
-    let since_date = chrono::DateTime::from_timestamp_millis(since_ms)
+    // IMAP SINCE compares calendar dates in the server's local timezone
+    // (RFC 3501 §6.4.4). Subtract one day so messages on negative-offset
+    // servers are never missed; the exact `since_ms` filter below trims extras.
+    let since_date = chrono::DateTime::from_timestamp_millis(since_ms - DAY_MS)
         .map(|dt| dt.date_naive())
-        .unwrap_or_else(|| Utc::now().date_naive());
+        .unwrap_or_else(|| (Utc::now() - chrono::Duration::days(1)).date_naive());
 
     tracing::debug!(
         "list_emails for {} since_ms={since_ms} since_date={since_date} last_open={last_open:?}",
@@ -116,9 +121,11 @@ pub async fn list_emails(
 
     let fetched_uid_validity = snapshot.uid_validity.map(i64::from);
     // A changed UIDVALIDITY means stored UIDs may now name different messages.
-    // Seeing it for the first time (legacy or new accounts) is not a change.
-    let uid_validity_changed =
-        stored_uid_validity.is_some() && fetched_uid_validity != stored_uid_validity;
+    // Seeing it for the first time (legacy or new accounts) is not a change,
+    // and a response omitting UIDVALIDITY (None) must not wipe stored state.
+    let uid_validity_changed = stored_uid_validity.is_some()
+        && fetched_uid_validity.is_some()
+        && fetched_uid_validity != stored_uid_validity;
     if uid_validity_changed {
         watermark_uid = None;
         last_open = None;
@@ -132,7 +139,7 @@ pub async fn list_emails(
         .bind(&account.id)
         .execute(db)
         .await?;
-    } else if fetched_uid_validity != stored_uid_validity {
+    } else if fetched_uid_validity.is_some() && fetched_uid_validity != stored_uid_validity {
         sqlx::query("UPDATE accounts SET uid_validity = ? WHERE id = ?")
             .bind(fetched_uid_validity)
             .bind(&account.id)
@@ -215,7 +222,8 @@ pub async fn move_email(
     Ok(())
 }
 
-/// Undo a move: bring the message with this Message-ID back to the inbox.
+/// Move a message from Trash, Archive, or Junk back to the inbox, found by
+/// its Message-ID (used by Undo and Move to Inbox).
 pub async fn restore_email(
     mail: &dyn MailFetcher,
     account: &ConnectedAccount,
@@ -231,7 +239,8 @@ pub async fn restore_email(
     let message_id = message_id
         .trim()
         .trim_start_matches('<')
-        .trim_end_matches('>');
+        .trim_end_matches('>')
+        .trim();
     if message_id.is_empty() {
         return Err(AppError::BadRequest(
             "This message cannot be found again to restore it".into(),
@@ -334,16 +343,14 @@ pub async fn send(
             )));
         }
         let credentials = account.mail_credentials();
-        for index in indexes {
-            let original = match forward.folder {
-                Some(folder) => {
-                    mail.fetch_folder_attachment(&credentials, folder, uid, index)
-                        .await?
-                }
-                None => mail.fetch_attachment(&credentials, uid, index).await?,
-            };
-            email.attach(vec![original])?;
-        }
+        let originals = match forward.folder {
+            Some(folder) => {
+                mail.fetch_folder_attachments(&credentials, folder, uid, &indexes)
+                    .await?
+            }
+            None => mail.fetch_attachments(&credentials, uid, &indexes).await?,
+        };
+        email.attach(originals)?;
     }
     let receipt = mail
         .send(&account.mail_credentials(), &account.smtp, &email)
@@ -413,7 +420,8 @@ pub async fn remember(
            subject = excluded.subject,
            sender = excluded.sender,
            date = excluded.date,
-           uid_validity = excluded.uid_validity",
+           uid_validity = excluded.uid_validity,
+           added_at = unixepoch()",
     )
     .bind(account_id)
     .bind(uid)

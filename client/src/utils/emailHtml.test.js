@@ -10,13 +10,16 @@ describe('sanitizeEmailHtml', () => {
 
   it('keeps only links that go somewhere', () => {
     const html = sanitizeEmailHtml(
-      '<a href="https://ok.example/">web</a> <a href="mailto:a@x.example">mail</a> '
+      '<a href="https://ok.example/">web</a> <a href=" mailto:a@x.example ">mail</a> '
+      + '<a href="https:/api/accounts">same-origin</a> '
       + '<a href="#top">anchor</a> <a href="/relative">relative</a> <a href="tel:123">phone</a> <a href="javascript:alert(1)">js</a>',
     );
     const template = document.createElement('template');
     template.innerHTML = html;
-    expect([...template.content.querySelectorAll('a[href]')].map((a) => a.textContent)).toEqual(['web', 'mail']);
-    expect(template.content.textContent).toContain('anchor relative phone js');
+    const links = [...template.content.querySelectorAll('a[href]')];
+    expect(links.map((a) => a.textContent)).toEqual(['web', 'mail']);
+    expect(links[1].getAttribute('href')).toBe('mailto:a@x.example');
+    expect(template.content.textContent).toContain('same-origin anchor relative phone js');
   });
 
   it('says what a blocked image was, and loads nothing', () => {
@@ -24,5 +27,7 @@ describe('sanitizeEmailHtml', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain('[View statement]');
     expect(hasLoadableImages('<img src="https://t.example/p.gif" alt="">')).toBe(true);
+    expect(hasLoadableImages('<img src="https:/api/accounts" alt="">')).toBe(false);
+    expect(hasLoadableImages('<img src=" https://t.example/p.gif " alt="">')).toBe(true);
   });
 });

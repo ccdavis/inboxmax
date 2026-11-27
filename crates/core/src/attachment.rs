@@ -35,8 +35,10 @@ impl Attachment {
     }
 }
 
-/// The most UTF-16 units a saved name has, well within every file system.
+/// Maximum UTF-16 code units (Windows/macOS) and UTF-8 bytes (Linux NAME_MAX =
+/// 255, leaving room for a ` (999)` copy suffix and leading `_`).
 const MAX_FILENAME_UNITS: usize = 150;
+const MAX_FILENAME_BYTES: usize = 240;
 /// An extension longer than this is not kept apart when shortening a name.
 const MAX_EXTENSION_CHARS: usize = 16;
 /// Names Windows reserves for devices, whatever the extension.
@@ -57,12 +59,14 @@ fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
-/// `s`'s longest start within `units` UTF-16 units.
-fn truncate_utf16(s: &str, units: usize) -> &str {
-    let mut used = 0;
+/// `s`'s longest start within both `units` UTF-16 units and `bytes` UTF-8 bytes.
+fn truncate_name(s: &str, units: usize, bytes: usize) -> &str {
+    let mut used_units = 0;
+    let mut used_bytes = 0;
     for (at, c) in s.char_indices() {
-        used += c.len_utf16();
-        if used > units {
+        used_units += c.len_utf16();
+        used_bytes += c.len_utf8();
+        if used_units > units || used_bytes > bytes {
             return &s[..at];
         }
     }
@@ -77,7 +81,8 @@ fn trim_dots_and_spaces(s: &str) -> &str {
 
 /// A file name that is safe to save under: no directories, no control,
 /// reserved or invisible formatting characters, no device name, not empty,
-/// and short enough for any file system, keeping its extension.
+/// and short enough for any file system (UTF-16 units and UTF-8 bytes), keeping
+/// its extension.
 pub fn safe_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -88,27 +93,32 @@ pub fn safe_filename(name: &str) -> String {
             c => c,
         })
         .collect();
-    let trimmed = trim_dots_and_spaces(&cleaned);
-    let mut safe = if utf16_len(trimmed) <= MAX_FILENAME_UNITS {
-        trimmed.to_string()
+    let mut base = trim_dots_and_spaces(&cleaned).to_string();
+    let device = base.split('.').next().unwrap_or_default().trim_end();
+    if DEVICE_NAMES.iter().any(|d| d.eq_ignore_ascii_case(device)) {
+        base.insert(0, '_');
+    }
+    let mut safe = if utf16_len(&base) <= MAX_FILENAME_UNITS && base.len() <= MAX_FILENAME_BYTES {
+        base
     } else {
         // Shorten the name, not the extension that says what the file is.
-        let (stem, extension) = match trimmed.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() && ext.chars().count() <= MAX_EXTENSION_CHARS => {
+        let (stem, extension) = match base.rsplit_once('.') {
+            Some((stem, ext))
+                if !stem.is_empty()
+                    && ext.chars().count() <= MAX_EXTENSION_CHARS
+                    && ext.len() + 1 < MAX_FILENAME_BYTES =>
+            {
                 (stem, format!(".{ext}"))
             }
-            _ => (trimmed, String::new()),
+            _ => (base.as_str(), String::new()),
         };
-        let room = MAX_FILENAME_UNITS - utf16_len(&extension);
-        let stem = trim_dots_and_spaces(truncate_utf16(stem, room));
+        let room_units = MAX_FILENAME_UNITS.saturating_sub(utf16_len(&extension));
+        let room_bytes = MAX_FILENAME_BYTES.saturating_sub(extension.len());
+        let stem = trim_dots_and_spaces(truncate_name(stem, room_units, room_bytes));
         format!("{stem}{extension}")
     };
     if trim_dots_and_spaces(&safe).is_empty() {
         safe = "attachment".into();
-    }
-    let device = safe.split('.').next().unwrap_or_default().trim_end();
-    if DEVICE_NAMES.iter().any(|d| d.eq_ignore_ascii_case(device)) {
-        safe.insert(0, '_');
     }
     safe
 }
@@ -163,24 +173,31 @@ fn content_type(part: &MessagePart<'_>) -> String {
         .unwrap_or_else(|| "application/octet-stream".into())
 }
 
-fn attachment(index: usize, part: &MessagePart<'_>) -> Attachment {
-    let filename = part
-        .attachment_name()
+fn attachment_filename(index: usize, part: &MessagePart<'_>) -> String {
+    part.attachment_name()
         .map(safe_filename)
-        .unwrap_or_else(|| format!("attachment-{}", index + 1));
+        .unwrap_or_else(|| format!("attachment-{}", index + 1))
+}
+
+fn attachment(index: usize, part: &MessagePart<'_>) -> Attachment {
     Attachment {
-        filename,
+        filename: attachment_filename(index, part),
         content_type: content_type(part),
         data: part.contents().to_vec(),
     }
 }
 
-/// Every attachment of a parsed message, in order.
+/// Every attachment of a parsed message, in order (without copying payloads).
 pub fn list(message: &mail_parser::Message<'_>) -> Vec<AttachmentInfo> {
     message
         .attachments()
         .enumerate()
-        .map(|(index, part)| attachment(index, part).info(index))
+        .map(|(index, part)| AttachmentInfo {
+            index,
+            filename: attachment_filename(index, part),
+            content_type: content_type(part),
+            size: part.contents().len(),
+        })
         .collect()
 }
 
@@ -194,6 +211,23 @@ pub fn extract(raw: &[u8], index: usize) -> AppResult<Attachment> {
         .nth(index)
         .map(|part| attachment(index, part))
         .ok_or_else(|| AppError::NotFound("Attachment not found".into()))
+}
+
+/// Several attachments of a raw RFC 5322 message, parsing it only once.
+pub fn extract_many(raw: &[u8], indexes: &[usize]) -> AppResult<Vec<Attachment>> {
+    let message = mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| AppError::Imap("Failed to parse message".into()))?;
+    let parts: Vec<_> = message.attachments().collect();
+    indexes
+        .iter()
+        .map(|&index| {
+            parts
+                .get(index)
+                .map(|part| attachment(index, part))
+                .ok_or_else(|| AppError::NotFound("Attachment not found".into()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -315,6 +349,16 @@ mod tests {
                 .trim_end_matches(".doc")
                 .ends_with(['.', ' '])
         );
+        // Multi-byte UTF-8 names stay within Linux NAME_MAX (255 bytes).
+        let cjk = format!("{}.pdf", "中".repeat(100));
+        let safe = safe_filename(&cjk);
+        assert!(safe.ends_with(".pdf"));
+        assert!(safe.len() <= MAX_FILENAME_BYTES);
+        // Device-name prefixing does not exceed the length limits.
+        let device = format!("CON.{}", "a".repeat(146));
+        let safe = safe_filename(&device);
+        assert!(safe.starts_with("_CON."));
+        assert!(utf16_len(&safe) <= MAX_FILENAME_UNITS);
     }
 
     #[test]

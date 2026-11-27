@@ -1,6 +1,17 @@
 // Web transport: the Inbox Max HTTP API, authenticated by session cookies.
 import { ApiError } from '../apiError';
 
+async function errorFrom(res) {
+  let message;
+  const text = await res.text().catch(() => '');
+  try {
+    message = JSON.parse(text).error;
+  } catch {
+    message = text || res.statusText;
+  }
+  return new ApiError(res.status, message || 'Request failed');
+}
+
 async function request(path, options = {}) {
   const headers = { ...options.headers };
   if (options.body && !headers['Content-Type']) {
@@ -11,16 +22,7 @@ async function request(path, options = {}) {
     ...options,
     headers,
   });
-  if (!res.ok) {
-    let message;
-    const text = await res.text().catch(() => '');
-    try {
-      message = JSON.parse(text).error;
-    } catch {
-      message = text || res.statusText;
-    }
-    throw new ApiError(res.status, message || 'Request failed');
-  }
+  if (!res.ok) throw await errorFrom(res);
   return res.json();
 }
 
@@ -28,15 +30,37 @@ const json = (method, body) => ({ method, body: JSON.stringify(body) });
 const account = (accountId) => `/api/accounts/${encodeURIComponent(accountId)}`;
 const folderPath = (accountId, folder) => `${account(accountId)}/folders/${encodeURIComponent(folder)}`;
 
-/** Download by following a link; the server sends it as a download. */
-function follow(href) {
+/** Extract the attachment filename from a Content-Disposition header. */
+function filenameFromDisposition(header) {
+  if (!header) return '';
+  const star = header.match(/filename\*\s*=\s*UTF-8''([^;\s]+)/i);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1]);
+    } catch {
+      // Fall back to quoted filename below.
+    }
+  }
+  const quoted = header.match(/filename\s*=\s*"((?:\\.|[^"\\])*)"/i);
+  if (quoted) return quoted[1].replace(/\\(.)/g, '$1');
+  const bare = header.match(/filename\s*=\s*([^;\s]+)/i);
+  return bare ? bare[1] : '';
+}
+
+/** Fetch an attachment so HTTP errors surface, then trigger a browser download. */
+async function download(href) {
+  const res = await fetch(href, { credentials: 'include' });
+  if (!res.ok) throw await errorFrom(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.href = href;
-  link.download = '';
+  link.href = url;
+  link.download = filenameFromDisposition(res.headers.get('content-disposition')) || 'attachment';
   document.body.append(link);
   link.click();
   link.remove();
-  return Promise.resolve(null);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return null;
 }
 
 export const transport = {
@@ -91,12 +115,10 @@ export const transport = {
   saveContact: (contact) => request('/api/contacts', json('POST', contact)),
   deleteContact: (id) => request(`/api/contacts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  // The server sends attachments as downloads, so following the link saves
-  // the file without leaving the page.
   downloadAttachment: (accountId, uid, index) =>
-    follow(`${account(accountId)}/emails/${encodeURIComponent(uid)}/attachments/${encodeURIComponent(index)}`),
+    download(`${account(accountId)}/emails/${encodeURIComponent(uid)}/attachments/${encodeURIComponent(index)}`),
   downloadFolderAttachment: (accountId, folder, uid, index) =>
-    follow(`${folderPath(accountId, folder)}/emails/${encodeURIComponent(uid)}/attachments/${encodeURIComponent(index)}`),
+    download(`${folderPath(accountId, folder)}/emails/${encodeURIComponent(uid)}/attachments/${encodeURIComponent(index)}`),
   showInFolder: () => Promise.reject(new ApiError(400, 'Not available in the web app')),
 
   // Links in emails carry target="_blank", so the browser opens them itself.

@@ -14,7 +14,7 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-/// How often each mailbox is checked; INBOXMAX_CHECK_SECONDS changes it.
+/// How often each mailbox is checked; INBOXMAX_CHECK_SECONDS overrides it in debug/test builds.
 const CHECK_SECONDS: u64 = 120;
 /// Senders named in a notification about several messages.
 const NAMED_SENDERS: usize = 2;
@@ -75,9 +75,8 @@ impl Watcher {
             .insert(account_id.to_string(), (password_hash(password), now));
     }
 
-    /// Whether to check the mailbox: not for a while after its server
-    /// refused the password still in use (a refusal can be passing: too
-    /// many connections, say).
+    /// Skip checking a mailbox during `REFUSED_PAUSE` after the server rejected
+    /// its current password, retrying once the password changes or the pause elapses.
     pub fn may_check(&self, account_id: &str, password: &str, now: Instant) -> bool {
         match self.refused.get(account_id) {
             Some(&(hash, at)) => {
@@ -176,8 +175,7 @@ fn check_interval() -> std::time::Duration {
     std::time::Duration::from_secs(seconds)
 }
 
-/// Whether the person is using the Inbox Max window right now; if so the
-/// inbox itself shows (and announces) the new mail.
+/// Whether the Inbox Max window is currently focused.
 fn window_in_use(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .is_some_and(|window| window.is_focused().unwrap_or(false))
@@ -201,14 +199,18 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
     }
 }
 
-/// Check every open mailbox now, then every little while, for as long as
-/// the app runs.
+/// Check every open mailbox now, then periodically (or immediately when a
+/// mailbox is connected/reset), for as long as the app runs.
 pub async fn run(app: AppHandle) {
     let mut watcher = Watcher::default();
     let interval = check_interval();
     loop {
         check_all(&app, &mut watcher).await;
-        tokio::time::sleep(interval).await;
+        let state = app.state::<DesktopState>();
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {}
+            _ = state.watcher_wake.notified() => {}
+        }
     }
 }
 
@@ -273,6 +275,7 @@ mod tests {
             uid,
             subject: subject.into(),
             from: from.into(),
+            to: String::new(),
             date: None,
             message_id: None,
         }

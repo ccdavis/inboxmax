@@ -31,6 +31,13 @@ describe('focusRow', () => {
     focusRow(container, 20, heading, { exact: true });
     expect(document.activeElement).toBe(heading);
   });
+
+  it('uses visual afterUids when a restored high-UID row is removed', () => {
+    // Message 9999 was restored into the middle between 20 and 10, then removed.
+    const { container, heading } = list([30, 20, 10]);
+    focusRow(container, 9999, heading, { afterUids: [10] });
+    expect(document.activeElement).toHaveTextContent('Row 10');
+  });
 });
 
 describe('mayMoveFocus', () => {

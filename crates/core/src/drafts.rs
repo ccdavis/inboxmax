@@ -21,6 +21,10 @@ pub struct DraftSummary {
     pub id: String,
     pub subject: String,
     pub to: Vec<MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<MailAddress>,
     /// Unix seconds.
     pub updated_at: i64,
 }
@@ -39,8 +43,7 @@ pub struct SaveDraft {
 
 /// Drafts are named by the client (a UUID), so saving is idempotent.
 fn check_id(id: &str) -> AppResult<()> {
-    let valid = id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    if valid {
+    if uuid::Uuid::parse_str(id).is_ok() {
         Ok(())
     } else {
         Err(AppError::BadRequest("Invalid draft id".into()))
@@ -52,17 +55,34 @@ fn summary(id: String, content: &Value, updated_at: i64) -> DraftSummary {
         id,
         subject: content["subject"].as_str().unwrap_or_default().to_string(),
         to: serde_json::from_value(content["to"].clone()).unwrap_or_default(),
+        cc: serde_json::from_value(content["cc"].clone()).unwrap_or_default(),
+        bcc: serde_json::from_value(content["bcc"].clone()).unwrap_or_default(),
         updated_at,
     }
+}
+
+fn parse_addresses(raw: Option<String>) -> Vec<MailAddress> {
+    raw.and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
 }
 
 /// The mailbox's drafts, most recently changed first.
 pub async fn list(db: &SqlitePool, account_id: &str) -> AppResult<Vec<DraftSummary>> {
     // Only the subject and recipients, not the whole (attachment-laden) drafts.
-    let rows: Vec<(String, Option<String>, Option<String>, i64)> = sqlx::query_as(
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT id,
                 CASE json_type(content, '$.subject') WHEN 'text' THEN json_extract(content, '$.subject') END,
                 CASE json_type(content, '$.to') WHEN 'array' THEN json_extract(content, '$.to') END,
+                CASE json_type(content, '$.cc') WHEN 'array' THEN json_extract(content, '$.cc') END,
+                CASE json_type(content, '$.bcc') WHEN 'array' THEN json_extract(content, '$.bcc') END,
                 updated_at
          FROM drafts
          WHERE account_id = ? ORDER BY updated_at DESC, rowid DESC",
@@ -72,12 +92,12 @@ pub async fn list(db: &SqlitePool, account_id: &str) -> AppResult<Vec<DraftSumma
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, subject, to, updated_at)| DraftSummary {
+        .map(|(id, subject, to, cc, bcc, updated_at)| DraftSummary {
             id,
             subject: subject.unwrap_or_default(),
-            to: to
-                .and_then(|to| serde_json::from_str(&to).ok())
-                .unwrap_or_default(),
+            to: parse_addresses(to),
+            cc: parse_addresses(cc),
+            bcc: parse_addresses(bcc),
             updated_at,
         })
         .collect())
@@ -118,6 +138,7 @@ pub async fn save(
             "The draft is too large to save".into(),
         ));
     }
+    let mut tx = db.begin().await?;
     // Room for this one among the mailbox's other drafts.
     let (others, others_bytes): (i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM drafts
@@ -125,7 +146,7 @@ pub async fn save(
     )
     .bind(account_id)
     .bind(id)
-    .fetch_one(db)
+    .fetch_one(&mut *tx)
     .await?;
     if others >= MAX_DRAFTS || others_bytes + text.len() as i64 > MAX_DRAFTS_TOTAL_BYTES {
         return Err(AppError::BadRequest(
@@ -141,10 +162,11 @@ pub async fn save(
     .bind(id)
     .bind(account_id)
     .bind(&text)
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
     // The id belongs to another mailbox; saying so would tell that it exists.
     let updated_at = saved.ok_or_else(|| AppError::NotFound("Draft not found".into()))?;
+    tx.commit().await?;
     Ok(summary(id.to_string(), content, updated_at))
 }
 
@@ -207,17 +229,31 @@ mod tests {
     #[tokio::test]
     async fn saves_lists_updates_and_deletes() {
         let db = db().await;
-        let first = json!({ "subject": "Plans", "to": [{ "name": "Sarah", "email": "s@x.example" }], "body": "Hi" });
+        let first = json!({
+            "subject": "Plans",
+            "to": [{ "name": "Sarah", "email": "s@x.example" }],
+            "cc": [{ "name": "Bob", "email": "b@x.example" }],
+            "body": "Hi",
+        });
         save(&db, "work", A, &first).await.unwrap();
-        save(&db, "work", B, &json!({ "body": "no subject yet" }))
-            .await
-            .unwrap();
+        save(
+            &db,
+            "work",
+            B,
+            &json!({ "bcc": [{ "email": "quiet@x.example" }], "body": "no subject yet" }),
+        )
+        .await
+        .unwrap();
 
         let listed = list(&db, "work").await.unwrap();
         assert_eq!(listed.len(), 2);
         let plans = listed.iter().find(|d| d.id == A).unwrap();
         assert_eq!(plans.subject, "Plans");
         assert_eq!(plans.to, [MailAddress::new(Some("Sarah"), "s@x.example")]);
+        assert_eq!(plans.cc, [MailAddress::new(Some("Bob"), "b@x.example")]);
+        let bcc_only = listed.iter().find(|d| d.id == B).unwrap();
+        assert!(bcc_only.to.is_empty());
+        assert_eq!(bcc_only.bcc, [MailAddress::new(None, "quiet@x.example")]);
         assert!(list(&db, "home").await.unwrap().is_empty(), "per mailbox");
 
         save(

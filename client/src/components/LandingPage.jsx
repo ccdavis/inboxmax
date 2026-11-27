@@ -4,12 +4,17 @@ import * as api from '../api';
 
 export default function LandingPage({ user, onSignOut }) {
   const [signOutError, setSignOutError] = useState(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError(null);
     try {
       await api.signout();
     } catch (caught) {
       setSignOutError(`Could not sign out: ${caught.message}`);
+      setSigningOut(false);
       return;
     }
     onSignOut();
@@ -34,7 +39,8 @@ export default function LandingPage({ user, onSignOut }) {
             <span className="text-sm text-ink-soft hidden sm:inline">{user.email}</span>
             <button
               onClick={handleSignOut}
-              className="text-sm text-ink-muted hover:text-ink transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas rounded"
+              disabled={signingOut}
+              className="text-sm text-ink-muted hover:text-ink disabled:opacity-50 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas rounded"
             >
               Sign out
             </button>
@@ -85,7 +91,7 @@ export default function LandingPage({ user, onSignOut }) {
           </Link>
           <Link
             to="/register"
-            className="text-sm lg:text-base font-medium text-white bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-600 hover:to-violet-600 px-4 py-2 lg:px-6 lg:py-2.5 rounded-lg transition focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-indigo-500"
+            className="text-sm lg:text-base font-medium text-white bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-600 hover:to-violet-600 px-4 py-2 lg:px-6 lg:py-2.5 rounded-lg transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
             Get Started
           </Link>

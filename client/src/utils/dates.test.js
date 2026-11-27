@@ -66,6 +66,8 @@ describe('isToday and formatTime', () => {
     expect(isToday(null, NOW)).toBe(false);
     expect(formatTime(at(25), { now: NOW })).toBe('Yesterday');
     expect(formatTime(at(3), { now: NOW, locale: 'en-US' })).toBe('Sep 3');
+    expect(formatTime(new Date(2025, 2, 5, 12, 0).toISOString(), { now: NOW, locale: 'en-US' })).toBe('Mar 5, 2025');
+    expect(formatTime('not a date', { now: NOW })).toBe('');
     expect(formatTime(null)).toBe('');
   });
 });

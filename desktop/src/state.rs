@@ -9,7 +9,7 @@ use inboxmax_core::{AppError, AppResult, ConnectedAccount};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{Notify, RwLock, watch};
 
 /// Owner of every account in the desktop database. The desktop app has no
 /// sign-in; the operating-system user account is the boundary.
@@ -31,6 +31,17 @@ pub struct DesktopState {
     /// Message-IDs the user just put back in an inbox (Undo, Move to
     /// Inbox): back under new UIDs, but not new mail.
     pub restored: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Wakes the background new-mail watcher when a mailbox is connected or reset.
+    pub watcher_wake: Notify,
+}
+
+/// Ensures `loaded` is marked true even if a blocking credential task panics.
+struct MarkLoaded<'a>(&'a watch::Sender<bool>);
+
+impl Drop for MarkLoaded<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
 }
 
 /// Run a (blocking, possibly prompting) credential-store call off the async runtime.
@@ -67,6 +78,7 @@ impl DesktopState {
             saved_emails: RwLock::new(HashSet::new()),
             loaded: watch::channel(false).0,
             restored: std::sync::Mutex::default(),
+            watcher_wake: Notify::new(),
         })
     }
 
@@ -85,10 +97,10 @@ impl DesktopState {
     /// Reconnect accounts whose passwords are in the OS credential store.
     /// Account commands wait for this to finish, however it ends.
     pub async fn load_saved_passwords(&self) {
+        let _done = MarkLoaded(&self.loaded);
         if let Err(e) = self.read_saved_passwords().await {
             tracing::error!("Could not load saved mailbox passwords: {e}");
         }
-        self.loaded.send_replace(true);
     }
 
     async fn read_saved_passwords(&self) -> AppResult<()> {
@@ -156,6 +168,7 @@ impl DesktopState {
     /// Remember a verified account's password, in the OS store when asked
     /// and possible. Returns whether it was saved to the OS store.
     pub async fn add_connected(&self, account: ConnectedAccount, remember: bool) -> bool {
+        self.wait_until_loaded().await;
         let saved = match self.saved.clone() {
             // The demo mailbox reopens on launch without a saved password.
             _ if is_demo_account(&account.email, &account.imap_host) => false,
@@ -195,6 +208,7 @@ impl DesktopState {
             .write()
             .await
             .insert(account.id.clone(), account);
+        self.watcher_wake.notify_one();
         saved
     }
 
@@ -215,9 +229,12 @@ impl DesktopState {
     }
 
     pub async fn remove_account(&self, account_id: &str) -> AppResult<()> {
+        self.wait_until_loaded().await;
         let record = account::find_account(&self.db, LOCAL_USER_ID, account_id).await?;
         account::delete_account(&self.db, LOCAL_USER_ID, account_id).await?;
-        if let Some(store) = self.saved.clone() {
+        if !is_demo_account(&record.email, &record.imap_host)
+            && let Some(store) = self.saved.clone()
+        {
             let email = record.email.clone();
             blocking(move || store.delete(&email)).await;
         }

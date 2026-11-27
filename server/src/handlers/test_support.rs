@@ -16,10 +16,8 @@ pub async fn outbox(
     jar: CookieJar,
 ) -> AppResult<Json<Vec<SentMessage>>> {
     let user = require_user(&state, &jar).await?;
-    let sent = account::list_accounts(&state.db, &user.user_id)
-        .await?
-        .iter()
-        .flat_map(|record| fake_mail::sent_messages(&record.email))
-        .collect();
+    let accounts = account::list_accounts(&state.db, &user.user_id).await?;
+    let emails: Vec<&str> = accounts.iter().map(|r| r.email.as_str()).collect();
+    let sent = fake_mail::sent_messages_for(&emails);
     Ok(Json(sent))
 }

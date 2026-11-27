@@ -22,7 +22,7 @@ What differs from the web app:
   stays in the mailbox list, reopens on launch, and can be removed like any other.
 - **Local data.** The database is `inboxmax.db` in the per-user app data directory
   (for example `~/.local/share/app.inboxmax.desktop` on Linux).
-- **Links** in emails open in your default browser (web and `mailto:` links only).
+- **Links** in emails: web links open in your default browser; `mailto:` links open the built-in composer.
 - One running copy at a time: launching again focuses the open window.
 
 ## Prerequisites
@@ -115,8 +115,8 @@ dbus-run-session -- bash -c '/usr/libexec/at-spi-bus-launcher --launch-immediate
 
 | Variable | Effect |
 |----------|--------|
-| `INBOXMAX_FAKE_MAIL=1` | Use the generated demo mailbox (requires a `--features fake-mail` build) |
+| `INBOXMAX_FAKE_MAIL=1` | Serve the fake mailbox for all accounts (requires a `--features fake-mail` build; the built-in demo account is always available) |
 | `INBOXMAX_DATA_DIR` | Store the database here instead of the app data directory |
 | `INBOXMAX_NO_KEYCHAIN=1` | Never use the OS keychain; passwords last until quit |
-| `INBOXMAX_DOWNLOAD_DIR` | Save attachments here instead of the Downloads folder (used by tests) |
+| `INBOXMAX_DOWNLOAD_DIR` | Save attachments here instead of the Downloads folder (debug/test builds only) |
 | `RUST_LOG` | Log filter, e.g. `inboxmax_core=debug` |

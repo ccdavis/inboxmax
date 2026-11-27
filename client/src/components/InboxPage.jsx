@@ -23,7 +23,8 @@ const POLL_INTERVAL_MS = 2 * 60 * 1000;
 
 /**
  * The mail client itself, shared by the web and desktop apps: mailbox
- * switching, the inbox list, search, remembered emails, and the reader.
+ * switching, inbox list, search, server folders, remembered bookmarks,
+ * reader, composer/drafts, address book, and signatures.
  *
  * `onSignOut` is given only by the web app (the desktop app has no sign-in).
  * `canSavePasswords` means mailbox passwords can go in the OS keychain.
@@ -36,6 +37,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   const [addingAccount, setAddingAccount] = useState(false);
   const [selectedUid, setSelectedUid] = useState(null);
   const [searchQuery, setSearchQuery] = useState(null);
+  const [searchResetKey, setSearchResetKey] = useState(0);
   const [hideSeen, setHideSeen] = useState(false);
   const [notice, setNotice] = useState(null);
   // Good news across the top: { text, action: { label, onClick } | null },
@@ -46,11 +48,10 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
     statusCount.current += 1;
     setStatusState(next && { ...next, key: statusCount.current });
   }, []);
-  // The open compose dialog: { title, initial, draftId, accountId }, or null.
+  // Open compose dialog state: { title, initial, draftId, accountId, fromDraft? }, or null.
   const [compose, setCompose] = useState(null);
-  // Where focus goes in the list (or folder) when it next shows: the row of
-  // { uid } if it is there, else, unless `exact`, the next one down (after
-  // a move), else the heading; only if focus was lost, unless `force`.
+  // Pending focus target ({ uid, exact?, force?, key }) applied next time the
+  // inbox or folder list renders.
   const [listFocus, setListFocus] = useState(null);
   const [folderFocus, setFolderFocus] = useState(null);
   const focusCount = useRef(0);
@@ -66,7 +67,19 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   const clearFolderFocus = useCallback(() => setFolderFocus(null), []);
   // Moves and undos under way, so a double press does not send two.
   const busyMoves = useRef(new Set());
+  const openDraftSeq = useRef(0);
   const [addressBookOpen, setAddressBookOpen] = useState(false);
+  // Non-active mailboxes that received new mail while another mailbox was open.
+  const [newMailIds, setNewMailIds] = useState(() => new Set());
+  const clearNewMail = (id) => {
+    if (!id) return;
+    setNewMailIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  };
   // A server folder being looked through ({ kind, name }), in place of the
   // inbox, and the message open from it. UIDs are per folder, so the
   // folder's is kept apart from the inbox's `selectedUid`.
@@ -86,14 +99,16 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
     error: rememberedError,
   } = useRemembered(accountId);
   const { drafts, refresh: refreshDrafts } = useDrafts(accountId);
-  const { signature, save: saveSignature } = useSignature(accountId);
+  const { signature, loaded: signatureLoaded, save: saveSignature } = useSignature(accountId);
   const [signatureOpen, setSignatureOpen] = useState(false);
   const searchMode = searchQuery != null;
-  // The mailbox on screen now, for work that finishes after a switch.
+  // Current mailbox and folder on screen, for async actions that finish after a switch.
   const shownAccount = useRef(accountId);
+  const shownFolder = useRef(null);
   useEffect(() => {
     shownAccount.current = accountId;
-  }, [accountId]);
+    shownFolder.current = folder?.kind ?? null;
+  }, [accountId, folder]);
 
   // Load the inbox whenever a mailbox becomes readable.
   useEffect(() => {
@@ -103,8 +118,9 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   // A 401 means the mailbox password is no longer available (web server
   // restart or session expiry), the mailbox was removed elsewhere, or, on
   // the web, that the user is signed out.
-  const errorStatus = error?.status;
-  const errorAccountId = error?.accountId;
+  const authError = error?.status === 401 ? error : (searchError?.status === 401 ? searchError : null);
+  const errorStatus = authError?.status;
+  const errorAccountId = authError?.accountId ?? accountId;
   useEffect(() => {
     if (errorStatus !== 401) return undefined;
     let cancelled = false;
@@ -122,6 +138,8 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
       // A message being written is in its draft (saved as it was typed); it
       // is not brought back in an old state when the mailbox reconnects.
       setCompose(null);
+      setAddressBookOpen(false);
+      setSignatureOpen(false);
       refreshDrafts();
       // Only ask for a password if that mailbox still exists and is locked;
       // a removed mailbox just drops out of the list.
@@ -146,11 +164,16 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [markAllSeen, inboxHidden]);
 
-  // The desktop app says when new mail comes in; show it right away.
+  // The desktop app says when new mail comes in: refresh the open mailbox, or
+  // mark another mailbox in the sidebar so background arrivals aren't missed.
   useEffect(() => {
     if (!accountId) return undefined;
     return api.onNewMail((id) => {
-      if (id === accountId) fetchEmails();
+      if (id === accountId) {
+        fetchEmails();
+      } else if (id) {
+        setNewMailIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+      }
     });
   }, [fetchEmails, accountId]);
 
@@ -173,6 +196,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   const resetView = () => {
     setSelectedUid(null);
     setSearchQuery(null);
+    setSearchResetKey((n) => n + 1);
     clearSearch();
     leaveFolder();
     setStatus(null);
@@ -194,6 +218,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   const handleOpenFolder = (next) => {
     setStatus(null);
     setSearchQuery(null);
+    setSearchResetKey((n) => n + 1);
     clearSearch();
     setSelectedUid(null);
     setFolder(next);
@@ -223,10 +248,12 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
       busyMoves.current.delete(job);
     }
     if (shownAccount.current !== accountKey) return;
-    // Back to the folder, which now lacks it; focus goes to the next one.
-    focusFolder(email.uid);
-    setFolderUid(null);
-    setFolderReload((n) => n + 1);
+    if (shownFolder.current === from) {
+      // Back to the folder, which now lacks it; focus goes to the next one.
+      focusFolder(email.uid);
+      setFolderUid((current) => (current === email.uid ? null : current));
+      setFolderReload((n) => n + 1);
+    }
     setStatus({ text: 'Moved to the inbox.' });
     fetchEmails();
   };
@@ -235,6 +262,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
     if (id === active?.id) return;
     // Leaving a mailbox counts as having seen its inbox, as leaving the page does.
     if (!inboxHidden) markAllSeen();
+    clearNewMail(id);
     resetView();
     setNotice(null);
     selectAccount(id);
@@ -242,6 +270,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
 
   const handleConnect = async (details) => {
     const result = await connectAccount(details);
+    clearNewMail(result.account.id);
     setAddingAccount(false);
     resetView();
     if (details.remember && !result.account.password_saved) {
@@ -254,6 +283,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   const handleDemo = async () => {
     const wasShowing = accountId;
     const result = await connectDemo();
+    clearNewMail(result.account.id);
     setAddingAccount(false);
     resetView();
     setNotice(null);
@@ -293,11 +323,21 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
 
   /** Reopen a saved draft where it was left. */
   const handleOpenDraft = async (draft) => {
+    const accountKey = active.id;
+    const seq = ++openDraftSeq.current;
     setStatus(null);
     try {
-      const { content } = await api.getDraft(active.id, draft.id);
-      openCompose({ title: content.title || 'Draft', initial: content, draftId: draft.id, fromDraft: true });
+      const { content } = await api.getDraft(accountKey, draft.id);
+      if (seq !== openDraftSeq.current || shownAccount.current !== accountKey) return;
+      setCompose({
+        title: content.title || 'Draft',
+        initial: content,
+        draftId: draft.id,
+        fromDraft: true,
+        accountId: accountKey,
+      });
     } catch (caught) {
+      if (seq !== openDraftSeq.current || shownAccount.current !== accountKey) return;
       setNotice(`Could not open the draft: ${caught.message}`);
       refreshDrafts();
     }
@@ -306,8 +346,8 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
   const handleSent = (receipt, request) => {
     setCompose(null);
     refreshDrafts();
-    // An open Sent folder now has one more.
-    setFolderReload((n) => n + 1);
+    // Refresh the Sent folder if it is currently open.
+    if (folder?.kind === 'sent') setFolderReload((n) => n + 1);
     const recipients = [...request.to, ...request.cc, ...request.bcc];
     const first = recipients[0].name || recipients[0].email;
     const who = recipients.length > 1 ? `${first} and ${recipients.length - 1} more` : first;
@@ -344,6 +384,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
       setStatus({ text: 'Moved back to the inbox.' });
     } catch (caught) {
       if (shownAccount.current === accountKey) setNotice(`Could not undo: ${caught.message}`);
+      return;
     } finally {
       busyMoves.current.delete(job);
     }
@@ -374,10 +415,15 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
     }
     // Moved, but the mailbox on screen is another one now.
     if (shownAccount.current !== accountKey) return;
+    const currentList = searchMode ? searchResults : emails;
+    const movedIndex = currentList.findIndex((item) => item.uid === email.uid);
+    const afterUids = movedIndex >= 0
+      ? currentList.slice(movedIndex + 1).map((item) => item.uid)
+      : undefined;
     removeEmail(email.uid);
     // Focus goes on down the list, from the row or the reader that went.
-    focusList(email.uid);
-    if (selectedUid === email.uid) setSelectedUid(null);
+    focusList(email.uid, { afterUids });
+    setSelectedUid((current) => (current === email.uid ? null : current));
     // A moved message is no longer remembered.
     if (wasRemembered) fetchRemembered();
     setStatus({
@@ -391,6 +437,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
 
   const handleRemove = async (id) => {
     await removeAccount(id);
+    clearNewMail(id);
     if (id === active?.id) resetView();
   };
 
@@ -426,6 +473,20 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
       await remember(email);
     }
   };
+
+  const composeAccountId = compose?.accountId;
+  const composeDraftId = compose?.draftId;
+  const handleSaveDraft = useCallback(async (content) => {
+    if (!composeAccountId || !composeDraftId) return;
+    await api.saveDraft(composeAccountId, composeDraftId, content);
+    refreshDrafts();
+  }, [composeAccountId, composeDraftId, refreshDrafts]);
+
+  const handleDeleteDraft = useCallback(async () => {
+    if (!composeAccountId || !composeDraftId) return;
+    await api.deleteDraft(composeAccountId, composeDraftId);
+    refreshDrafts();
+  }, [composeAccountId, composeDraftId, refreshDrafts]);
 
   if (!loaded) {
     return (
@@ -501,6 +562,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
           accounts={{
             accounts,
             activeId: active.id,
+            newMailIds,
             onSelect: handleSelectAccount,
             onAdd: () => setAddingAccount(true),
             onRemove: handleRemove,
@@ -513,6 +575,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
           emails={emails}
           remembered={remembered}
           selectedUid={folder ? null : selectedUid}
+          searchResetKey={searchResetKey}
           onSearch={handleSearch}
           onClearSearch={handleClearSearch}
           onForget={forget}
@@ -595,15 +658,9 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
         initial={compose.initial}
         draftId={compose.draftId}
         fromDraft={compose.fromDraft}
-        onSaveDraft={async (content) => {
-          await api.saveDraft(active.id, compose.draftId, content);
-          refreshDrafts();
-        }}
-        onDeleteDraft={async () => {
-          await api.deleteDraft(active.id, compose.draftId);
-          refreshDrafts();
-        }}
-        onSend={(request) => api.sendEmail(active.id, request)}
+        onSaveDraft={handleSaveDraft}
+        onDeleteDraft={handleDeleteDraft}
+        onSend={(request) => api.sendEmail(compose.accountId, request)}
         onSent={handleSent}
         onClose={({ draftSaved } = {}) => {
           setCompose(null);
@@ -618,6 +675,7 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
       <SignatureDialog
         email={active.email}
         signature={signature}
+        loaded={signatureLoaded}
         onSave={async (text) => {
           const saved = await saveSignature(text);
           setStatus({ text: saved ? 'Signature saved.' : 'Signature removed.' });

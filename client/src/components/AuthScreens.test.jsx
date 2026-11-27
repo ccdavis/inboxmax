@@ -88,7 +88,9 @@ describe('auth screens', () => {
     fireEvent.change(screen.getByLabelText(/^Password/), { target: { value: 'secret' } });
     fireEvent.click(screen.getByRole('button', { name: /advanced settings/ }));
     fireEvent.change(screen.getByLabelText(/IMAP host/), { target: { value: ' imap.example.com ' } });
-    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '1993' } });
+    fireEvent.change(screen.getByLabelText('IMAP port'), { target: { value: '1993' } });
+    fireEvent.change(screen.getByLabelText(/SMTP host/), { target: { value: ' mail.example.com ' } });
+    fireEvent.change(screen.getByLabelText('SMTP port'), { target: { value: '465' } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect Email Account' }));
 
     await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledWith({
@@ -96,6 +98,8 @@ describe('auth screens', () => {
       password: 'secret',
       imap_host: 'imap.example.com',
       imap_port: 1993,
+      smtp_host: 'mail.example.com',
+      smtp_port: 465,
     }));
   });
 

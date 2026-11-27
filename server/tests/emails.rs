@@ -178,6 +178,7 @@ fn sample_envelopes() -> Vec<EmailEnvelope> {
             uid: 100,
             subject: "Hello".into(),
             from: "alice@example.com".into(),
+            to: String::new(),
             date: Some(Utc::now()),
             message_id: None,
         },
@@ -185,6 +186,7 @@ fn sample_envelopes() -> Vec<EmailEnvelope> {
             uid: 99,
             subject: "Older".into(),
             from: "bob@example.com".into(),
+            to: String::new(),
             date: Some(Utc::now() - chrono::Duration::hours(2)),
             message_id: None,
         },
@@ -192,7 +194,11 @@ fn sample_envelopes() -> Vec<EmailEnvelope> {
 }
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
     inboxmax_core::db::MIGRATOR.run(&pool).await.unwrap();
     pool
 }
@@ -446,6 +452,7 @@ async fn list_emails_filters_imap_day_results_to_the_exact_timestamp() {
             uid: 2,
             subject: "New".into(),
             from: "new@example.com".into(),
+            to: String::new(),
             date: Some(now),
             message_id: None,
         },
@@ -453,6 +460,7 @@ async fn list_emails_filters_imap_day_results_to_the_exact_timestamp() {
             uid: 1,
             subject: "Before cursor".into(),
             from: "old@example.com".into(),
+            to: String::new(),
             date: Some(now - chrono::Duration::hours(2)),
             message_id: None,
         },
@@ -541,7 +549,7 @@ async fn set_watermark_updates_watermark_uid_and_last_open() {
     // Verify last_open was updated (should be newer than after fetch)
     let lo_after_watermark = get_last_open(&state.db).await.unwrap();
     assert!(
-        lo_after_watermark >= lo_after_fetch,
+        lo_after_watermark > lo_after_fetch,
         "watermark save should update last_open"
     );
 }
@@ -1019,7 +1027,8 @@ async fn moving_needs_a_mail_client_that_can_and_a_known_folder() {
         parse_response(refused).await["error"],
         "Moving mail is not available"
     );
-    // Only Trash and the archive are destinations.
+    // Unknown folder names fail deserialization; valid non-destination folders
+    // (like Sent) are rejected with 400.
     let unknown = build_app(state.clone())
         .oneshot(post(
             format!("/api/accounts/{ACCOUNT_ID}/emails/100/move"),
@@ -1028,6 +1037,14 @@ async fn moving_needs_a_mail_client_that_can_and_a_known_folder() {
         .await
         .unwrap();
     assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let wrong_folder = build_app(state.clone())
+        .oneshot(post(
+            format!("/api/accounts/{ACCOUNT_ID}/emails/100/move"),
+            serde_json::json!({ "to": "sent" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(wrong_folder.status(), StatusCode::BAD_REQUEST);
     let no_id = build_app(state)
         .oneshot(post(
             format!("/api/accounts/{ACCOUNT_ID}/restore"),

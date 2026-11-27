@@ -13,10 +13,11 @@
       {
         "label": "main",
         "title": "Inbox Max",
-        "width": 1100,
-        "height": 760,
+        "width": 1200,
+        "height": 800,
         "minWidth": 360,
-        "minHeight": 480
+        "minHeight": 480,
+        "visible": false
       }
     ],
     "security": {

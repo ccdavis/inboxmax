@@ -30,9 +30,15 @@ export function isEmailAddress(text) {
 function separators(text) {
   const at = [];
   let quoted = false;
+  let escaped = false;
   let bracketed = false;
   [...text].forEach((char, index) => {
-    if (char === '"' && !bracketed) quoted = !quoted;
+    if (escaped) {
+      escaped = false;
+      return;
+    }
+    if (quoted && char === '\\') escaped = true;
+    else if (char === '"' && !bracketed) quoted = !quoted;
     else if (char === '<' && !quoted) bracketed = true;
     else if (char === '>' && !quoted) bracketed = false;
     else if (!quoted && !bracketed && /[,;\n\r]/.test(char)) at.push(index);
@@ -74,7 +80,11 @@ export function endsInsideQuotes(text) {
 function parseOne(text) {
   const bracketed = text.match(/^(.*?)<\s*([^<>]+?)\s*>$/s);
   if (bracketed) {
-    const name = bracketed[1].trim().replace(/^"(.*)"$/s, '$1').trim();
+    const rawName = bracketed[1].trim();
+    const unquoted = rawName.startsWith('"') && rawName.endsWith('"') && rawName.length >= 2
+      ? rawName.slice(1, -1).replace(/\\(["\\])/g, '$1')
+      : rawName;
+    const name = unquoted.trim();
     const email = bracketed[2];
     return isEmailAddress(email) ? { name: name || null, email } : null;
   }

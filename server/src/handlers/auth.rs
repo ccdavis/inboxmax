@@ -16,6 +16,7 @@ const SESSION_COOKIE: &str = "inboxmax_session";
 const DEVICE_COOKIE: &str = "inboxmax_device";
 const MIN_PASSWORD_CHARS: usize = 8;
 const MAX_PASSWORD_CHARS: usize = 256;
+const MAX_DISPLAY_NAME_CHARS: usize = 100;
 
 /// Verified when an email has no account, so sign-in takes the same time
 /// whether or not the account exists.
@@ -84,21 +85,50 @@ pub async fn register(
         )));
     }
 
-    // Hash password
-    let salt = SaltString::generate(&mut OsRng);
-    let argon2 = Argon2::default();
-    let password_hash = argon2
-        .hash_password(req.password.as_bytes(), &salt)
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Password hash error: {e}")))?
-        .to_string();
-
-    let user_id = uuid::Uuid::new_v4().to_string();
     let display_name = req
         .display_name
         .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty());
+    if let Some(name) = &display_name
+        && name.chars().count() > MAX_DISPLAY_NAME_CHARS
+    {
+        return Err(AppError::BadRequest(format!(
+            "Display name must be at most {MAX_DISPLAY_NAME_CHARS} characters"
+        )));
+    }
+
+    // Fast duplicate check before running Argon2 (INSERT OR IGNORE below still
+    // guards against concurrent registrations).
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_some() {
+        return Err(AppError::Conflict(
+            "An account with this email already exists".into(),
+        ));
+    }
+
+    // Hash password off the async worker threads.
+    let password = req.password;
+    let password_hash = tokio::task::spawn_blocking(move || {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|h| h.to_string())
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("Password hash error: {e}")))
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("Password hash task failed: {e}")))??;
+
+    let user_id = uuid::Uuid::new_v4().to_string();
 
     // Atomic insert — use INSERT OR IGNORE + check rows affected to avoid TOCTOU race
     let result = sqlx::query(
@@ -142,10 +172,12 @@ pub async fn signin(
 ) -> AppResult<(CookieJar, Json<UserResponse>)> {
     let email = normalize_email(&req.email).map_err(|_| AppError::InvalidCredentials)?;
     let limiter_key = format!("signin:{email}");
-    state.limiter.check(&limiter_key)?;
+    let _attempt = state.limiter.begin_attempt(&limiter_key)?;
 
     if req.password.chars().count() > MAX_PASSWORD_CHARS {
-        state.limiter.record_failure(&limiter_key);
+        // A password over MAX_PASSWORD_CHARS can never match a registered user.
+        // Do not insert new limiter keys here so bogus emails cannot flood the
+        // limiter table on the fast path.
         return Err(AppError::InvalidCredentials);
     }
 
@@ -157,12 +189,19 @@ pub async fn signin(
 
     let stored_hash = row
         .as_ref()
-        .map_or(DUMMY_PASSWORD_HASH.as_str(), |(_, hash, _)| hash.as_str());
-    let parsed_hash = PasswordHash::new(stored_hash)
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Hash parse error: {e}")))?;
-    let password_ok = Argon2::default()
-        .verify_password(req.password.as_bytes(), &parsed_hash)
-        .is_ok();
+        .map_or_else(|| DUMMY_PASSWORD_HASH.clone(), |(_, hash, _)| hash.clone());
+    let password = req.password;
+    let password_ok = tokio::task::spawn_blocking(move || {
+        let parsed_hash = PasswordHash::new(&stored_hash)
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("Hash parse error: {e}")))?;
+        Ok::<bool, AppError>(
+            Argon2::default()
+                .verify_password(password.as_bytes(), &parsed_hash)
+                .is_ok(),
+        )
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("Password verify task failed: {e}")))??;
 
     let Some((user_id, _, display_name)) = row.filter(|_| password_ok) else {
         state.limiter.record_failure(&limiter_key);
@@ -209,9 +248,7 @@ pub async fn signout(
 
 /// GET /api/me — get current user info
 pub async fn me(State(state): State<AppState>, jar: CookieJar) -> AppResult<Json<UserResponse>> {
-    let user = get_user_from_jar(&state, &jar)
-        .await
-        .ok_or(AppError::Unauthorized)?;
+    let user = require_user(&state, &jar).await?;
     Ok(Json(UserResponse {
         user_id: user.user_id,
         email: user.email,
@@ -224,7 +261,7 @@ pub async fn status(
     State(state): State<AppState>,
     jar: CookieJar,
 ) -> AppResult<Json<StatusResponse>> {
-    let user = get_user_from_jar(&state, &jar).await;
+    let user = get_user_from_jar(&state, &jar).await?;
     Ok(Json(StatusResponse {
         logged_in: user.is_some(),
         email: user.as_ref().map(|u| u.email.clone()),
@@ -238,34 +275,27 @@ pub async fn status(
 
 // ---------- Helpers (used by other handlers) ----------
 
-/// Get the app user from cookies (checks session first, then device token).
-pub async fn get_user_from_jar(state: &AppState, jar: &CookieJar) -> Option<UserSession> {
-    // Check in-memory session first
+/// Get the app user from cookies (checks in-memory session first, then device token).
+/// Never inserts an untrusted client-supplied session cookie into the store.
+pub async fn get_user_from_jar(
+    state: &AppState,
+    jar: &CookieJar,
+) -> AppResult<Option<UserSession>> {
     if let Some(cookie) = jar.get(SESSION_COOKIE)
         && let Some(user) = state.sessions.get_user(cookie.value()).await
     {
-        return Some(user);
+        return Ok(Some(user));
     }
-    // Fall back to device token (persistent)
-    if let Some(cookie) = jar.get(DEVICE_COOKIE)
-        && let Ok(Some(user)) = session::validate_device_token(&state.db, cookie.value()).await
-    {
-        // Hydrate the in-memory session for future requests
-        if let Some(session_cookie) = jar.get(SESSION_COOKIE) {
-            state
-                .sessions
-                .set_user(session_cookie.value(), user.clone())
-                .await;
-        }
-        return Some(user);
+    if let Some(cookie) = jar.get(DEVICE_COOKIE) {
+        return Ok(session::validate_device_token(&state.db, cookie.value()).await?);
     }
-    None
+    Ok(None)
 }
 
 /// Require a signed-in user or return Unauthorized.
 pub async fn require_user(state: &AppState, jar: &CookieJar) -> AppResult<UserSession> {
     get_user_from_jar(state, jar)
-        .await
+        .await?
         .ok_or(AppError::Unauthorized)
 }
 
@@ -274,30 +304,37 @@ pub fn session_token(jar: &CookieJar) -> Option<String> {
     jar.get(SESSION_COOKIE).map(|c| c.value().to_string())
 }
 
-/// The session token, creating one (and its cookie) if the browser has none.
-pub fn ensure_session_token(jar: CookieJar) -> (CookieJar, String) {
-    match session_token(&jar) {
-        Some(token) => (jar, token),
-        None => {
-            let token = uuid::Uuid::new_v4().to_string();
-            (jar.add(auth_cookie(SESSION_COOKIE, token.clone())), token)
-        }
+/// Reuse the browser's session token if it already belongs to `user`, or mint
+/// a fresh server-generated session token bound to `user`.
+pub async fn ensure_user_session(
+    state: &AppState,
+    jar: CookieJar,
+    user: &UserSession,
+) -> (CookieJar, String) {
+    if let Some(token) = session_token(&jar)
+        && state
+            .sessions
+            .get_user(&token)
+            .await
+            .is_some_and(|existing| existing.user_id == user.user_id)
+    {
+        return (jar, token);
     }
+    let token = uuid::Uuid::new_v4().to_string();
+    state.sessions.set_user(&token, user.clone()).await;
+    (jar.add(auth_cookie(SESSION_COOKIE, token.clone())), token)
 }
 
-/// Require that `account_id` is connected (its password known) in this
-/// session, or return Unauthorized so the client can ask to reconnect.
+/// Require that `account_id` is connected in a signed-in user's session, or
+/// return Unauthorized so the client can ask to reconnect.
 pub async fn require_account(
     state: &AppState,
     jar: &CookieJar,
     account_id: &str,
 ) -> AppResult<ConnectedAccount> {
-    let token = session_token(jar).ok_or(AppError::Unauthorized)?;
-    state
-        .sessions
-        .get_account(&token, account_id)
+    require_user_and_account(state, jar, account_id)
         .await
-        .ok_or(AppError::Unauthorized)
+        .map(|(_, account)| account)
 }
 
 /// The signed-in user and one of the mailboxes connected in this session.
@@ -306,9 +343,12 @@ pub async fn require_user_and_account(
     jar: &CookieJar,
     account_id: &str,
 ) -> AppResult<(UserSession, ConnectedAccount)> {
-    let user = require_user(state, jar).await?;
-    let account = require_account(state, jar, account_id).await?;
-    Ok((user, account))
+    let token = session_token(jar).ok_or(AppError::Unauthorized)?;
+    state
+        .sessions
+        .get_user_and_account(&token, account_id)
+        .await
+        .ok_or(AppError::Unauthorized)
 }
 
 // ---------- Utility ----------
@@ -319,7 +359,12 @@ fn max_age_30_days() -> time::Duration {
 
 fn cookies_secure() -> bool {
     std::env::var("COOKIE_SECURE")
-        .map(|value| !matches!(value.to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .map(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no"
+            )
+        })
         .unwrap_or(false)
 }
 
@@ -349,6 +394,9 @@ async fn issue_session(
 ) -> AppResult<CookieJar> {
     if let Some(previous) = jar.get(SESSION_COOKIE) {
         state.sessions.remove(previous.value()).await;
+    }
+    if let Some(previous_device) = jar.get(DEVICE_COOKIE) {
+        session::delete_device_token(&state.db, previous_device.value()).await?;
     }
 
     // Keep nine existing devices, then add this one as the guaranteed tenth.

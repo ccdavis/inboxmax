@@ -129,6 +129,10 @@ pub fn api_router(state: AppState) -> axum::Router {
         );
     // End-to-end tests read what the fake mailbox "sent".
     #[cfg(feature = "fake-mail")]
-    let router = router.route("/api/test/outbox", get(handlers::test_support::outbox));
+    let router = if std::env::var("INBOXMAX_FAKE_MAIL").is_ok_and(|v| v == "1") {
+        router.route("/api/test/outbox", get(handlers::test_support::outbox))
+    } else {
+        router
+    };
     router.with_state(state)
 }

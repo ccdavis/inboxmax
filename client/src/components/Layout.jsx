@@ -46,16 +46,13 @@ function Banner({ role, onDismiss, action, className, children }) {
 }
 
 /**
- * App shell: header, a sidebar that is a slide-over drawer on small screens,
- * and the main pane. Sidebar content marks elements that navigate (and so
- * should close the drawer) with `data-closes-sidebar`. The desktop app
- * passes no `onLogout` and `homeLink={false}`: it has no sign-in or landing page.
+ * App shell: header, responsive slide-over sidebar drawer, banners, and main pane.
  *
- * `notice` is a problem to report; `status` is good news (such as a sent
- * message), optionally with a `statusAction` ({ label, onClick }) like Undo,
- * and a `statusKey` that changes with each one, so the same news twice is
- * spoken twice. `actions` sit in the header; `inert` shuts the page off
- * while a dialog is open over it.
+ * - Sidebar controls that navigate should carry `data-closes-sidebar`.
+ * - `onLogout` / `homeLink`: web-only (omitted on desktop).
+ * - `notice`: error alert banner; `status` (+ `statusKey`, `statusAction`):
+ *   status banner with an always-mounted live region so repeated messages announce.
+ * - `actions`: header controls (e.g. Compose); `inert`: disables the page behind modals.
  */
 export default function Layout({
   email,
@@ -121,10 +118,10 @@ export default function Layout({
   return (
     <div className="h-dvh flex flex-col bg-canvas" inert={inert}>
       <header
-        className="flex items-center justify-between px-4 py-2 border-b border-line bg-canvas shrink-0"
+        className="flex items-center justify-between gap-2 px-4 py-2 border-b border-line bg-canvas shrink-0"
         inert={drawerOpen}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             ref={openButtonRef}
             onClick={() => setSidebarOpen(true)}
@@ -137,6 +134,7 @@ export default function Layout({
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
+          <h1 className="sr-only">Inbox Max</h1>
           {homeLink ? (
             <Link
               to="/"
@@ -153,13 +151,13 @@ export default function Layout({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3">
-          {actions}
-          <span className="text-sm text-ink-muted hidden sm:inline">{email}</span>
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="shrink-0">{actions}</div>
+          <span className="text-sm text-ink-muted hidden sm:inline truncate min-w-0">{email}</span>
           {onLogout && (
             <button
               onClick={onLogout}
-              className="text-sm text-ink-muted hover:text-ink px-2 py-1 rounded transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="shrink-0 text-sm text-ink-muted hover:text-ink px-2 py-1 rounded transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               Sign out
             </button>
@@ -167,17 +165,19 @@ export default function Layout({
         </div>
       </header>
 
-      {notice && (
-        <Banner role="alert" onDismiss={onDismissNotice} className="bg-danger-bg text-danger-ink border-danger-line">
-          {notice}
-        </Banner>
-      )}
-      <div ref={announcerRef} role="status" className="sr-only" />
-      {status && (
-        <Banner onDismiss={onDismissStatus} action={statusAction} className="bg-accent-soft text-ink border-line">
-          {status}
-        </Banner>
-      )}
+      <div inert={drawerOpen}>
+        {notice && (
+          <Banner role="alert" onDismiss={onDismissNotice} className="bg-danger-bg text-danger-ink border-danger-line">
+            {notice}
+          </Banner>
+        )}
+        <div ref={announcerRef} role="status" className="sr-only" />
+        {status && (
+          <Banner onDismiss={onDismissStatus} action={statusAction} className="bg-accent-soft text-ink border-line">
+            {status}
+          </Banner>
+        )}
+      </div>
 
       <div className="flex flex-1 min-h-0 relative">
         {drawerOpen && (

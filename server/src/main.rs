@@ -19,7 +19,9 @@ async fn main() -> anyhow::Result<()> {
     let database_url =
         std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:data/inboxmax.db".into());
 
-    if let Some(path) = database_url.strip_prefix("sqlite:")
+    if let Some(path) = database_url
+        .strip_prefix("sqlite://")
+        .or_else(|| database_url.strip_prefix("sqlite:"))
         && path != ":memory:"
         && let Some(parent) = std::path::Path::new(path).parent()
         && !parent.as_os_str().is_empty()
@@ -38,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
 
     let api = api_router(state);
 
-    // Serve the built React frontend for all non-API routes.
+    // Serve the built React frontend (SPA fallback) for routes not matched above.
     // `npm run build` in client/ outputs to client/dist/.
     let static_dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "../client/dist".into());
     let index_file = format!("{static_dir}/index.html");

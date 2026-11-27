@@ -52,7 +52,8 @@ pub async fn move_email(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-/// POST /api/accounts/{account_id}/restore — undo a move.
+/// POST /api/accounts/{account_id}/restore — move a message from Trash,
+/// Archive, or Junk back to the inbox (used by Undo and Move to Inbox).
 pub async fn restore_email(
     State(state): State<AppState>,
     jar: CookieJar,

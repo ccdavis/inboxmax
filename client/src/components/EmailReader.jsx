@@ -9,13 +9,7 @@ import { formatSize } from '../utils/files';
 import { canMoveToInbox, folderLabel } from '../utils/folders';
 import { ArchiveIcon, TrashIcon } from './icons';
 
-/**
- * The message's (sanitized) HTML. React rewrites innerHTML on every render
- * of an element that sets it, which would rebuild the email under the
- * reader (losing a focused link, a selection, a screen reader's place)
- * each time anything else on the page changed; so it renders only when
- * the HTML does.
- */
+/** Memoized sanitized HTML body so unrelated parent re-renders skip reconciliation. */
 const EmailBody = memo(function EmailBody({ html, onClick }) {
   return (
     <div
@@ -58,8 +52,8 @@ function AddressList({ addresses }) {
   if (!addresses?.length) return <span className="text-ink-muted">(none)</span>;
   return (
     <ul className="flex flex-col gap-0.5">
-      {addresses.map((address) => (
-        <li key={`${address.email}|${address.name ?? ''}`}>
+      {addresses.map((address, index) => (
+        <li key={`${address.email}|${address.name ?? ''}|${index}`}>
           <Address address={address} />
         </li>
       ))}
@@ -122,12 +116,12 @@ export function MessageHeaders({ email }) {
 function AttachmentList({ accountId, folder, uid, attachments }) {
   const [saved, setSaved] = useState(null);
   const [error, setError] = useState(null);
-  const [busy, setBusy] = useState(null);
+  const [busyIndexes, setBusyIndexes] = useState(() => new Set());
   if (!attachments?.length) return null;
 
   const download = async (attachment) => {
     setError(null);
-    setBusy(attachment.index);
+    setBusyIndexes((current) => new Set(current).add(attachment.index));
     try {
       setSaved(await (folder
         ? api.downloadFolderAttachment(accountId, folder, uid, attachment.index)
@@ -135,7 +129,11 @@ function AttachmentList({ accountId, folder, uid, attachments }) {
     } catch (caught) {
       setError(`Could not download ${attachment.filename}: ${caught.message}`);
     } finally {
-      setBusy(null);
+      setBusyIndexes((current) => {
+        const next = new Set(current);
+        next.delete(attachment.index);
+        return next;
+      });
     }
   };
 
@@ -149,7 +147,7 @@ function AttachmentList({ accountId, folder, uid, attachments }) {
             <button
               type="button"
               onClick={() => download(attachment)}
-              disabled={busy === attachment.index}
+              disabled={busyIndexes.has(attachment.index)}
               className="flex max-w-xs items-center gap-2 rounded-lg border border-line px-3 py-1.5 text-left text-sm hover:bg-hover disabled:opacity-50 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               aria-label={`Download ${attachment.filename}, ${formatSize(attachment.size)}`}
             >
@@ -210,13 +208,13 @@ function BackButton({ onBack, children }) {
  */
 export default function EmailReader({ accountId, emailUid, folder, onBack, me, onReply, onWrite, onMove, onMoveToInbox }) {
   const [request, setRequest] = useState({ key: null, email: null, error: null });
-  // The message whose images the user asked to see; only ever that one.
+  // Key of the single message whose images the user asked to see.
   const [imagesShownFor, setImagesShownFor] = useState(null);
   const imagesShownRef = useRef(null);
   const headingRef = useRef(null);
   const folderKind = folder?.kind ?? null;
-  // UIDs are only unique within one folder.
-  const key = `${folderKind ?? 'inbox'}|${emailUid}`;
+  // IMAP UIDs are only unique within one (account, folder) pair.
+  const key = `${accountId}|${folderKind ?? 'inbox'}|${emailUid}`;
 
   useEffect(() => {
     let cancelled = false;
@@ -291,76 +289,85 @@ export default function EmailReader({ accountId, emailUid, folder, onBack, me, o
 
   const bodyHtml = email.body_html ? sanitizeEmailHtml(email.body_html, { images: imagesShown }) : null;
   const imagesBlocked = !imagesShown && hasLoadableImages(email.body_html);
+  const showMoveToInbox = Boolean(onMoveToInbox && folderKind && canMoveToInbox(folderKind) && email.message_id);
+  const showActions = Boolean(onReply || onMove || showMoveToInbox);
 
   return (
     <article className="flex flex-col h-full">
-      <header className="px-4 py-3 border-b border-line bg-canvas shrink-0">
-        <div className="mb-3">
-          <BackButton onBack={onBack}>{folder ? `Back to ${folderLabel(folder.kind)}` : 'Back to inbox'}</BackButton>
-        </div>
-        <h1
-          ref={headingRef}
-          tabIndex={-1}
-          className={`text-lg font-semibold break-words focus:outline-none ${email.subject ? 'text-ink' : 'text-ink-muted'}`}
-        >
-          {email.subject || '(no subject)'}
-        </h1>
-        <MessageHeaders email={email} />
-        <AttachmentList
-          key={email.uid}
-          accountId={accountId}
-          folder={folder?.kind}
-          uid={email.uid}
-          attachments={email.attachments}
-        />
-        {onReply && (
-          <div className="mt-3 flex flex-wrap gap-2">
-            <ActionButton icon="↩" onClick={() => onReply('reply', email)}>Reply</ActionButton>
-            {hasOtherRecipients(email, { me }) && (
-              <ActionButton icon="↩↩" onClick={() => onReply('all', email)}>Reply all</ActionButton>
-            )}
-            <ActionButton icon="↪" onClick={() => onReply('forward', email)}>Forward</ActionButton>
-            {onMove && (
-              <>
-                <ActionButton icon={<ArchiveIcon />} onClick={() => onMove(email, 'archive')}>Archive</ActionButton>
-                <ActionButton icon={<TrashIcon />} onClick={() => onMove(email, 'trash')}>Delete</ActionButton>
-              </>
-            )}
-            {/* Putting it back finds the message by its Message-ID. */}
-            {onMoveToInbox && folderKind && canMoveToInbox(folderKind) && email.message_id && (
-              <ActionButton icon="⤴" onClick={() => onMoveToInbox(email)}>Move to Inbox</ActionButton>
-            )}
-          </div>
-        )}
-      </header>
+      <div className="px-4 py-2 border-b border-line bg-canvas shrink-0">
+        <BackButton onBack={onBack}>{folder ? `Back to ${folderLabel(folder.kind)}` : 'Back to inbox'}</BackButton>
+      </div>
 
-      <div className="flex-1 overflow-y-auto bg-canvas p-4">
-        {imagesBlocked && (
-          <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted bg-hover rounded px-3 py-2">
-            <span>Images in this email are blocked to protect your privacy.</span>
-            {/* Loading them tells the sender the email was opened, and when. */}
-            <button
-              type="button"
-              onClick={() => setImagesShownFor(key)}
-              className="font-medium text-accent hover:text-accent-hover underline-offset-2 hover:underline rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            >
-              Show images
-            </button>
-          </p>
-        )}
-        {imagesShown && (
-          // Takes the focus from the button it replaces, and says what happened.
-          <p ref={imagesShownRef} tabIndex={-1} className="mb-3 text-xs text-ink-muted rounded px-3 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
-            Images are shown for this message.
-          </p>
-        )}
-        {bodyHtml ? (
-          <EmailBody html={bodyHtml} onClick={handleBodyClick} />
-        ) : (
-          <pre className="whitespace-pre-wrap break-words text-sm text-ink-soft font-sans">
-            {email.body_text || '(empty message)'}
-          </pre>
-        )}
+      <div className="flex-1 overflow-y-auto bg-canvas">
+        <header className="px-4 py-3 border-b border-line bg-canvas">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className={`text-lg font-semibold break-words focus:outline-none ${email.subject ? 'text-ink' : 'text-ink-muted'}`}
+          >
+            {email.subject || '(no subject)'}
+          </h1>
+          <MessageHeaders email={email} />
+          <AttachmentList
+            key={key}
+            accountId={accountId}
+            folder={folder?.kind}
+            uid={email.uid}
+            attachments={email.attachments}
+          />
+          {showActions && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {onReply && (
+                <>
+                  <ActionButton icon="↩" onClick={() => onReply('reply', email)}>Reply</ActionButton>
+                  {hasOtherRecipients(email, { me }) && (
+                    <ActionButton icon="↩↩" onClick={() => onReply('all', email)}>Reply all</ActionButton>
+                  )}
+                  <ActionButton icon="↪" onClick={() => onReply('forward', email)}>Forward</ActionButton>
+                </>
+              )}
+              {onMove && (
+                <>
+                  <ActionButton icon={<ArchiveIcon />} onClick={() => onMove(email, 'archive')}>Archive</ActionButton>
+                  <ActionButton icon={<TrashIcon />} onClick={() => onMove(email, 'trash')}>Delete</ActionButton>
+                </>
+              )}
+              {/* Putting it back finds the message by its Message-ID. */}
+              {showMoveToInbox && (
+                <ActionButton icon="⤴" onClick={() => onMoveToInbox(email)}>Move to Inbox</ActionButton>
+              )}
+            </div>
+          )}
+        </header>
+
+        <div className="p-4">
+          {imagesBlocked && (
+            <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted bg-hover rounded px-3 py-2">
+              <span>Images in this email are blocked to protect your privacy.</span>
+              {/* Loading them tells the sender the email was opened, and when. */}
+              <button
+                type="button"
+                onClick={() => setImagesShownFor(key)}
+                className="font-medium text-accent hover:text-accent-hover underline-offset-2 hover:underline rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                Show images
+              </button>
+            </p>
+          )}
+          {imagesShown && (
+            // Takes the focus from the button it replaces, and says what happened.
+            <p ref={imagesShownRef} tabIndex={-1} className="mb-3 text-xs text-ink-muted rounded px-3 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
+              Images are shown for this message.
+            </p>
+          )}
+          {bodyHtml ? (
+            <EmailBody html={bodyHtml} onClick={handleBodyClick} />
+          ) : (
+            <pre className="whitespace-pre-wrap break-words text-sm text-ink-soft font-sans">
+              {email.body_text || '(empty message)'}
+            </pre>
+          )}
+        </div>
       </div>
     </article>
   );

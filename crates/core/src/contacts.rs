@@ -72,7 +72,7 @@ fn clean_name(name: Option<&str>) -> Option<String> {
 }
 
 /// Remember everyone a message was sent to. Sending counts toward ranking,
-/// and a name given while addressing fills in a missing one.
+/// and a name given while addressing updates an unlocked contact's name.
 pub async fn record_sent(
     db: &SqlitePool,
     user_id: &str,

@@ -1,7 +1,7 @@
-//! Where the desktop app keeps IMAP passwords: the operating system's
-//! credential store (macOS Keychain, Windows Credential Manager, or the
-//! Secret Service on Linux), with an in-memory fallback when no store is
-//! available.
+//! Where the desktop app keeps mailbox (IMAP/SMTP) passwords: the operating
+//! system's credential store (macOS Keychain, Windows Credential Manager, or
+//! the Secret Service on Linux). When no store is available, passwords are kept
+//! only in memory for the current run.
 
 #[cfg(test)]
 use std::collections::HashMap;

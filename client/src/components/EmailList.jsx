@@ -101,8 +101,8 @@ export default function EmailList({
       isRemembered={isRemembered(email.uid)}
       onToggleRemember={onToggleRemember}
       isSeen={!isUnseen(email)}
-      isWatermark={email.uid === watermarkUid}
-      onSetWatermark={onSetWatermark}
+      isWatermark={!searchMode && email.uid === watermarkUid}
+      onSetWatermark={searchMode ? undefined : onSetWatermark}
       onMove={onMove}
     />
   );
@@ -161,7 +161,7 @@ export default function EmailList({
     } else if (baseEmails.length > 0) {
       emptyState = (
         <EmptyState title="You're all caught up">
-          Seen emails are hidden. Choose “Show all” to bring them back.
+          Seen emails are hidden. Turn off “Hide seen” to bring them back.
         </EmptyState>
       );
     } else {
@@ -224,6 +224,7 @@ export default function EmailList({
       </div>
 
       <div
+        role="region"
         className="flex-1 overflow-y-auto bg-canvas focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
         ref={listRef}
         tabIndex={0}

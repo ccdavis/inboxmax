@@ -26,11 +26,17 @@ export function htmlToText(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('script, style, head').forEach((el) => el.remove());
   for (const link of doc.querySelectorAll('a[href]')) {
-    const href = link.getAttribute('href');
-    if (/^(https?|mailto):/i.test(href) && link.textContent.trim() !== href) {
-      link.append(` (${href.replace(/^mailto:/i, '')})`);
+    const href = link.getAttribute('href').trim();
+    if (/^(https?:\/\/|mailto:)/i.test(href)) {
+      const target = href.replace(/^mailto:/i, '');
+      if (link.textContent.trim().toLowerCase() !== target.toLowerCase()) {
+        link.append(` (${target})`);
+      }
     }
   }
+  doc.querySelectorAll('td, th').forEach((cell) => {
+    cell.append(' ');
+  });
   doc.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
   doc.querySelectorAll('li').forEach((li) => {
     li.prepend('\n- ');
@@ -47,9 +53,10 @@ export function htmlToText(html) {
     .trim();
 }
 
-/** The message's text, preferring the plain-text part. */
+/** The message's text, preferring a non-empty plain-text part. */
 export function bodyText(email) {
-  const text = email.body_text ?? (email.body_html ? htmlToText(email.body_html) : '');
+  const hasPlain = Boolean(email.body_text?.trim());
+  const text = hasPlain ? email.body_text : (email.body_html ? htmlToText(email.body_html) : (email.body_text ?? ''));
   return text.replace(/\r\n/g, '\n').trimEnd();
 }
 
@@ -77,11 +84,6 @@ function threading(email) {
   };
 }
 
-/**
- * A reply, or with `all` a reply to everyone. Replies go to Reply-To when
- * the sender set one. Your own address (`me`) is never a recipient; replying
- * to your own message goes to the people it was sent to.
- */
 /** An address without any "+tag" (me+lists@x.com is me@x.com), lowercased. */
 function mailbox(address) {
   const lower = address.toLowerCase();
@@ -90,6 +92,11 @@ function mailbox(address) {
   return `${lower.slice(0, at).split('+')[0]}${lower.slice(at)}`;
 }
 
+/**
+ * A reply, or with `all` a reply to everyone. Replies go to Reply-To when
+ * the sender set one. Your own address (`me`) is never a recipient; replying
+ * to your own message goes to the people it was sent to.
+ */
 export function replyDraft(email, { me, all = false }) {
   const notMe = (address) => mailbox(address.email) !== mailbox(me);
   const sender = (email.reply_to?.length ? email.reply_to : email.from) ?? [];
@@ -108,7 +115,7 @@ export function replyDraft(email, { me, all = false }) {
     subject: replySubject(email.subject),
     body: `\n\n${attribution(email)}\n${quote(bodyText(email))}\n`,
     ...threading(email),
-    focus: 'body',
+    focus: to.length ? 'body' : 'to',
   };
 }
 
@@ -167,7 +174,7 @@ function decodePart(text) {
  * stay in the field as typed text. ("+" is kept as itself, as in a+b@x.)
  */
 export function mailtoDraft(href) {
-  const rest = href.replace(/^mailto:/i, '');
+  const rest = href.trim().replace(/^mailto:/i, '');
   const [path, query] = splitOnce(rest, '?');
   const params = {};
   for (const pair of query.split('&')) {
@@ -176,7 +183,7 @@ export function mailtoDraft(href) {
   }
   const field = (text) => {
     const { addresses, invalid } = parseAddresses(text ?? '');
-    return { addresses, pending: invalid.join(', ') };
+    return { addresses: withAddresses([], addresses), pending: invalid.join(', ') };
   };
   const to = field([decodePart(path), params.to].filter(Boolean).join(', '));
   const cc = field(params.cc);

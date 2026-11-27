@@ -17,7 +17,7 @@ export const signout = () => transport.signout();
 
 // Mailboxes.
 export const listAccounts = () => transport.listAccounts();
-/** `details`: { email, password, imap_host?, imap_port?, remember? } */
+/** `details`: { email, password, imap_host?, imap_port?, smtp_host?, smtp_port?, remember? } */
 export const connectAccount = (details) => transport.connectAccount(details);
 /** Add or reopen the generated demo mailbox (desktop only). */
 export const connectDemo = () => transport.connectDemo();
@@ -51,10 +51,11 @@ export const downloadFolderAttachment = (accountId, folder, uid, index) =>
 
 /** Move a message out of the inbox: `to` is 'trash' or 'archive'. */
 export const moveEmail = (accountId, uid, to) => transport.moveEmail(accountId, uid, to);
-/** Undo a move, finding the message by its Message-ID. Resolves to { uid } in the inbox. */
+/** Move a message from Trash, Archive, or Junk back to the inbox by Message-ID. Resolves to { uid }. */
 export const restoreEmail = (accountId, from, messageId) => transport.restoreEmail(accountId, from, messageId);
 /**
- * `request`: { to, cc, bcc: [{ name, email }], subject, body, in_reply_to, references }.
+ * `request`: { to, cc, bcc: [{ name, email }], subject, body, in_reply_to,
+ * references, attachments?, forward?, draft_id? }.
  * Resolves to { message_id, saved_to_sent }.
  */
 export const sendEmail = (accountId, request) => transport.sendEmail(accountId, request);

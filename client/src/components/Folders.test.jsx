@@ -140,4 +140,20 @@ describe('FolderView', () => {
     rerender(<FolderView accountId="a" folder={JUNK} onSelect={() => {}} onBack={() => {}} focusRequest={{ uid: null, key: 3 }} onFocused={onFocused} />);
     await waitFor(() => expect(screen.getByRole('heading')).toHaveFocus());
   });
+
+  it('shows the recipient instead of the sender in Sent', async () => {
+    const SENT = { kind: 'sent', name: 'Sent' };
+    api.getFolderEmails.mockResolvedValue([
+      { uid: 1, subject: 'Quarterly report', from: 'me@example.com', to: 'Sarah Chen', date: null, message_id: 's1@x' },
+      { uid: 2, subject: 'Bcc only', from: 'me@example.com', to: '', date: null, message_id: 's2@x' },
+    ]);
+    render(<FolderView accountId="a" folder={SENT} onSelect={() => {}} onBack={() => {}} />);
+    const list = await screen.findByRole('list', { name: 'Messages in Sent' });
+    const first = within(list).getByRole('button', { name: 'To: Sarah Chen: Quarterly report' });
+    expect(first).toHaveTextContent('To: Sarah Chen');
+    // Avatar initial comes from the recipient, not "To:".
+    expect(first.querySelector('[aria-hidden="true"]')).toHaveTextContent('S');
+    // Without a To header, falls back to the sender.
+    expect(within(list).getByRole('button', { name: 'me@example.com: Bcc only' })).toBeInTheDocument();
+  });
 });

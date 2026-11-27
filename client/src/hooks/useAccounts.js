@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import * as api from '../api';
 
 const ACTIVE_KEY = 'inboxmax_active_account';
@@ -28,15 +28,20 @@ export function useAccounts() {
   const [accounts, setAccounts] = useState(null); // null until first load
   const [error, setError] = useState(null);
   const [preferredId, setPreferredId] = useState(readActive);
+  const preferredIdRef = useRef(preferredId);
+  const refreshRequestRef = useRef(0);
 
   /** Reload the list. Resolves to the accounts, or null if loading failed. */
   const refresh = useCallback(async () => {
+    const requestId = ++refreshRequestRef.current;
     try {
       const list = await api.listAccounts();
+      if (requestId !== refreshRequestRef.current) return null;
       setError(null);
       setAccounts(list);
       return list;
     } catch (caught) {
+      if (requestId !== refreshRequestRef.current) return null;
       setError(caught);
       setAccounts((current) => current ?? []);
       return null;
@@ -60,6 +65,7 @@ export function useAccounts() {
     null;
 
   const selectAccount = useCallback((id) => {
+    preferredIdRef.current = id;
     setPreferredId(id);
     writeActive(id);
   }, []);
@@ -82,9 +88,9 @@ export function useAccounts() {
 
   const removeAccount = useCallback(async (id) => {
     await api.removeAccount(id);
-    if (id === preferredId) selectAccount(null);
+    if (id === preferredIdRef.current) selectAccount(null);
     await refresh();
-  }, [preferredId, refresh, selectAccount]);
+  }, [refresh, selectAccount]);
 
   return {
     accounts: list,

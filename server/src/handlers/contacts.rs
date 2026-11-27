@@ -15,7 +15,8 @@ pub struct ContactsQuery {
 }
 
 /// GET /api/contacts — the whole address book, or with `?q=` suggestions
-/// whose address or name starts with the query.
+/// whose address or any space-separated word of whose name starts with `q`
+/// (an empty `?q=` returns an empty list).
 pub async fn list_contacts(
     State(state): State<AppState>,
     jar: CookieJar,

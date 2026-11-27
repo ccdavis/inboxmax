@@ -6,9 +6,11 @@ export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /** "512 B", "12 KB", "1.4 MB". */
 export function formatSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  const kilobytes = Math.round(bytes / 1024);
+  if (kilobytes < 1024) return `${kilobytes} KB`;
   const megabytes = bytes / (1024 * 1024);
-  return `${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB`;
+  const roundedTenths = Math.round(megabytes * 10) / 10;
+  return `${roundedTenths < 10 ? roundedTenths.toFixed(1) : Math.round(megabytes)} MB`;
 }
 
 /** A File's contents as base64, for the send request. */

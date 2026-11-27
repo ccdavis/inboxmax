@@ -9,7 +9,7 @@ The marker advances when you leave the page or choose "Mark all seen", or you ca
 The interface follows your system's light or dark mode.
 
 Works with IMAP providers that support password or app-password authentication
-(Gmail, Outlook, Yahoo, and others), and handles several mailboxes side by side.
+(Gmail, Outlook, Yahoo, Fastmail, and others), and handles several mailboxes side by side.
 
 Inbox Max comes in two forms that share the same UI and mailbox code:
 
@@ -26,7 +26,7 @@ Inbox Max comes in two forms that share the same UI and mailbox code:
 
 | Path | What it is | Used by |
 |------|------------|---------|
-| `crates/core` | Rust library: IMAP access, database and migrations, accounts, and the inbox operations (email window, last-seen marker, search, remembered) | both |
+| `crates/core` | Rust library: IMAP/SMTP access, database and migrations, accounts, mailbox operations (email window, last-seen marker, search, folders, move/restore, attachments, remembered), drafts, contacts, and signatures | both |
 | `client` | React UI. `src/api.js` is its only way to the backend; the transport is HTTP for web (`src/transport/http.js`) or Tauri IPC for desktop (`src/transport/tauri.js`), chosen at build time | both |
 | `server` | Web server: user registration and sign-in, sessions, rate limiting, and the HTTP API over `crates/core` | web |
 | `desktop` | Tauri app: a local profile, OS keychain, and IPC commands over `crates/core` | desktop |
@@ -118,7 +118,7 @@ cd server && INBOXMAX_FAKE_MAIL=1 cargo run --features fake-mail
 | `COOKIE_SECURE` | `false` | Set to `true` when serving through HTTPS |
 | `INBOXMAX_FAKE_MAIL` | unset | With `1` and a `--features fake-mail` build, serve a generated demo mailbox instead of IMAP |
 
-For safety, custom IMAP hosts must resolve to public IP addresses. Private,
+For safety, custom IMAP and SMTP hosts must resolve to public IP addresses. Private,
 loopback, link-local, and special-use network ranges are rejected, including
 IPv6 forms (NAT64, 6to4, Teredo) that tunnel to them.
 
@@ -130,8 +130,7 @@ user's mailboxes are listed as needing their password again.
 
 ### HTTP API
 
-Sign-in: `POST /api/register`, `POST /api/signin`, `POST /api/signout`, `GET /api/auth/status`.
-Mailboxes: `GET /api/accounts`, `POST /api/accounts` (connect), `DELETE /api/accounts/{id}`.
-Per mailbox, under `/api/accounts/{id}`: `GET emails?since=`, `GET emails/{uid}`,
-`GET search?q=`, `PUT watermark`, `GET remembered`, `POST|DELETE remembered/{uid}`.
+Sign-in: `POST /api/register`, `POST /api/signin`, `POST /api/signout`, `GET /api/me`, `GET /api/auth/status`.
+Mailboxes & contacts: `GET|POST /api/accounts`, `DELETE /api/accounts/{id}`, `GET|POST /api/contacts`, `DELETE /api/contacts/{id}`.
+Per mailbox, under `/api/accounts/{id}`: `GET emails?since=`, `GET emails/{uid}`, `GET emails/{uid}/attachments/{index}`, `POST emails/{uid}/move`, `POST restore`, `GET search?q=`, `POST send`, `GET folders`, `GET folders/{folder}/emails`, `GET folders/{folder}/emails/{uid}`, `GET folders/{folder}/emails/{uid}/attachments/{index}`, `GET drafts`, `GET|PUT|DELETE drafts/{draft_id}`, `GET|PUT signature`, `PUT watermark`, `GET remembered`, `POST|DELETE remembered/{uid}`.
 The desktop app's IPC commands mirror these and return the same JSON.

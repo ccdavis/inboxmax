@@ -12,6 +12,9 @@ const ROW_STATES = {
     subject: 'text-ink',
     time: 'font-medium text-ink-soft',
     icon: 'text-ink-faint',
+    iconHover: 'hover:text-ink',
+    dangerHover: 'hover:text-danger-ink',
+    starHover: 'hover:text-star',
     ring: 'focus-visible:ring-indigo-500',
   },
   // The last-seen marker: a solid highlight across the list, like a selected
@@ -23,6 +26,9 @@ const ROW_STATES = {
     subject: 'text-on-marker-row',
     time: 'font-medium text-on-marker-row',
     icon: 'text-on-marker-row/80',
+    iconHover: 'hover:text-on-marker-row',
+    dangerHover: 'hover:text-on-marker-row',
+    starHover: 'hover:text-on-marker-row',
     ring: 'focus-visible:ring-on-marker-row',
   },
   // Already scanned: a recessed grey band with washed-out text.
@@ -33,6 +39,9 @@ const ROW_STATES = {
     subject: 'text-seen-ink',
     time: 'text-seen-ink',
     icon: 'text-seen-ink',
+    iconHover: 'hover:text-ink',
+    dangerHover: 'hover:text-danger-ink',
+    starHover: 'hover:text-star',
     ring: 'focus-visible:ring-indigo-500',
   },
 };
@@ -89,7 +98,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
             <button
               type="button"
               onClick={() => onMove(email, 'archive')}
-              className={`${ACTION_BUTTON} ${state.ring} ${state.icon} hover:text-ink ${REVEAL_ON_HOVER}`}
+              className={`${ACTION_BUTTON} ${state.ring} ${state.icon} ${state.iconHover} ${REVEAL_ON_HOVER}`}
               title="Archive"
               aria-label={`Archive “${subject}”`}
             >
@@ -98,7 +107,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
             <button
               type="button"
               onClick={() => onMove(email, 'trash')}
-              className={`${ACTION_BUTTON} ${state.ring} ${state.icon} hover:text-danger-ink ${REVEAL_ON_HOVER}`}
+              className={`${ACTION_BUTTON} ${state.ring} ${state.icon} ${state.dangerHover} ${REVEAL_ON_HOVER}`}
               title="Delete"
               aria-label={`Delete “${subject}”`}
             >
@@ -110,7 +119,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
           type="button"
           onClick={() => onToggleRemember(email)}
           className={`${ACTION_BUTTON} ${state.ring} text-base ${
-            isRemembered ? `${starColor} hover:opacity-80` : `${state.icon} hover:text-star ${REVEAL_ON_HOVER}`
+            isRemembered ? `${starColor} hover:opacity-80` : `${state.icon} ${state.starHover} ${REVEAL_ON_HOVER}`
           }`}
           title={isRemembered ? 'Forget this' : 'Remember this'}
           aria-label={isRemembered ? `Forget “${subject}”` : `Remember “${subject}”`}
@@ -126,7 +135,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
           >
             <span aria-hidden="true">Last seen</span>
           </span>
-        ) : (
+        ) : onSetWatermark ? (
           <button
             type="button"
             onClick={() => onSetWatermark(email.uid)}
@@ -136,7 +145,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
           >
             <span aria-hidden="true">▾</span>
           </button>
-        )}
+        ) : null}
       </div>
     </li>
   );

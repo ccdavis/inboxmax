@@ -7,12 +7,12 @@ const TEXT_TAGS = [
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'code', 'hr',
 ];
-// Images the reader can load: from the web, or carried in the HTML itself.
+// Images the reader can load: absolute http(s) URLs or inline data: images.
 // Parts of the message referred to by cid: are not served, so they stay out.
-const LOADABLE_IMAGE = /^(https?:|data:image\/)/i;
-// Links that go somewhere: web pages, and addresses to write to. Anything
-// else (relative, #anchors, other schemes) would lead nowhere useful.
-const USABLE_LINK = /^(https?:|mailto:)/i;
+const LOADABLE_IMAGE = /^(https?:\/\/|data:image\/)/i;
+// Links that go somewhere: absolute http(s) web pages and mailto: addresses.
+// Anything else (relative, same-scheme relative like https:/api, #anchors) is stripped.
+const USABLE_LINK = /^(https?:\/\/|mailto:)/i;
 
 function removeLeavingNoGap(element) {
   const parent = element.parentElement;
@@ -41,21 +41,25 @@ export function sanitizeEmailHtml(html, { images = false } = {}) {
   const template = document.createElement('template');
   template.innerHTML = clean;
   for (const link of template.content.querySelectorAll('a[href]')) {
-    if (!USABLE_LINK.test(link.getAttribute('href').trim())) {
+    const href = link.getAttribute('href').trim();
+    if (!USABLE_LINK.test(href)) {
       link.removeAttribute('href');
       continue;
     }
+    link.setAttribute('href', href);
     link.setAttribute('target', '_blank');
     link.setAttribute('rel', 'noopener noreferrer');
   }
   for (const image of template.content.querySelectorAll('img')) {
     const alt = image.getAttribute('alt')?.trim();
-    if (!images || !LOADABLE_IMAGE.test(image.getAttribute('src') ?? '')) {
+    const src = (image.getAttribute('src') ?? '').trim();
+    if (!images || !LOADABLE_IMAGE.test(src)) {
       // A blocked "View statement" button still says what it is.
       if (alt) image.replaceWith(`[${alt}]`);
       else removeLeavingNoGap(image);
       continue;
     }
+    image.setAttribute('src', src);
     image.setAttribute('referrerpolicy', 'no-referrer');
     image.setAttribute('loading', 'lazy');
   }

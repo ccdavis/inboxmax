@@ -19,7 +19,7 @@ function RequireAuth({ user, children }) {
 function NotFound() {
   return (
     <div className="min-h-dvh bg-gradient-to-br from-canvas-subtle to-canvas-deep flex flex-col items-center justify-center p-4">
-      <h1 className="text-6xl font-bold text-ink-faint">404</h1>
+      <h1 className="text-6xl font-bold text-ink-muted">404</h1>
       <p className="text-ink-muted mt-2">Page not found</p>
       <Link to="/" className="mt-4 text-accent hover:text-accent-hover text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">
         Go home

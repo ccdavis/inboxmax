@@ -31,15 +31,18 @@ export default function ConnectAccount({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [imapHost, setImapHost] = useState('');
   const [imapPort, setImapPort] = useState('');
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('');
   const demoHintId = useId();
 
-  const run =async (action, connect) => {
+  const run = async (action, connect) => {
     setBusy(action);
     setError(null);
     try {
       await connect();
     } catch (err) {
       setError(err.message);
+    } finally {
       setBusy(null);
     }
   };
@@ -49,6 +52,8 @@ export default function ConnectAccount({
     const details = { email, password };
     if (imapHost.trim()) details.imap_host = imapHost.trim();
     if (imapPort) details.imap_port = Number(imapPort);
+    if (smtpHost.trim()) details.smtp_host = smtpHost.trim();
+    if (smtpPort) details.smtp_port = Number(smtpPort);
     if (canSavePasswords) details.remember = remember;
     run('connect', () => onSubmit(details));
   };
@@ -122,32 +127,61 @@ export default function ConnectAccount({
         </button>
 
         {showAdvanced && (
-          <div id="advanced-settings" className="grid grid-cols-[1fr_6rem] gap-3">
-            <FormField
-              small
-              label="IMAP host"
-              hint="(auto-detected if blank)"
-              type="text"
-              name="imap-host"
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={imapHost}
-              onChange={(e) => setImapHost(e.target.value)}
-              placeholder="imap.example.com"
-            />
-            <FormField
-              small
-              label="Port"
-              type="number"
-              name="imap-port"
-              inputMode="numeric"
-              min={1}
-              max={65535}
-              value={imapPort}
-              onChange={(e) => setImapPort(e.target.value)}
-              placeholder="993"
-            />
+          <div id="advanced-settings" className="space-y-3">
+            <div className="grid grid-cols-[1fr_6rem] gap-3">
+              <FormField
+                small
+                label="IMAP host"
+                hint="(auto-detected if blank)"
+                type="text"
+                name="imap-host"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={imapHost}
+                onChange={(e) => setImapHost(e.target.value)}
+                placeholder="imap.example.com"
+              />
+              <FormField
+                small
+                label="IMAP port"
+                type="number"
+                name="imap-port"
+                inputMode="numeric"
+                min={1}
+                max={65535}
+                value={imapPort}
+                onChange={(e) => setImapPort(e.target.value)}
+                placeholder="993"
+              />
+            </div>
+            <div className="grid grid-cols-[1fr_6rem] gap-3">
+              <FormField
+                small
+                label="SMTP host"
+                hint="(auto-detected if blank)"
+                type="text"
+                name="smtp-host"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={smtpHost}
+                onChange={(e) => setSmtpHost(e.target.value)}
+                placeholder="smtp.example.com"
+              />
+              <FormField
+                small
+                label="SMTP port"
+                type="number"
+                name="smtp-port"
+                inputMode="numeric"
+                min={1}
+                max={65535}
+                value={smtpPort}
+                onChange={(e) => setSmtpPort(e.target.value)}
+                placeholder="587"
+              />
+            </div>
           </div>
         )}
 
@@ -184,6 +218,11 @@ export default function ConnectAccount({
               href="https://myaccount.google.com/apppasswords"
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                if (!api.isDesktop) return;
+                e.preventDefault();
+                api.openExternal(e.currentTarget.href).catch(() => {});
+              }}
               className="text-accent hover:text-accent-hover underline-offset-2 hover:underline"
             >
               App Password

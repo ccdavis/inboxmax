@@ -67,8 +67,13 @@ export const transport = {
 
   // The app checks for new mail even while its window is hidden.
   onNewMail: (callback) => {
-    const stop = listen('new-mail', (event) => callback(event.payload.account_id));
+    let stopped = false;
+    const stop = listen('new-mail', (event) => {
+      if (!stopped) callback(event.payload.account_id);
+    });
+    stop.catch(() => {});
     return () => {
+      stopped = true;
       stop.then((unlisten) => unlisten()).catch(() => {});
     };
   },

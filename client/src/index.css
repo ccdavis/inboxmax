@@ -48,13 +48,13 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --color-canvas: oklch(12.9% 0.042 264.695); /* slate-950 */
-    --color-canvas-subtle: oklch(20.8% 0.042 265.755); /* slate-900 */
+    --color-canvas-subtle: oklch(18% 0.042 265); /* darker than surface so hover/cards read */
     --color-canvas-deep: oklch(12.9% 0.042 264.695); /* slate-950 */
     --color-surface: oklch(20.8% 0.042 265.755); /* slate-900 */
-    --color-field: oklch(27.9% 0.041 260.031); /* slate-800 */
+    --color-field: oklch(24% 0.041 262); /* between slate-900 and slate-800 */
     --color-hover: oklch(27.9% 0.041 260.031); /* slate-800 */
-    --color-line: oklch(27.9% 0.041 260.031); /* slate-800 */
-    --color-line-subtle: oklch(20.8% 0.042 265.755); /* slate-900 */
+    --color-line: oklch(34% 0.042 258); /* visible against surface, field, and sidebar */
+    --color-line-subtle: oklch(27.9% 0.041 260.031); /* slate-800: visible on canvas-subtle */
     --color-ink: oklch(96.8% 0.007 247.896); /* slate-100 */
     --color-ink-soft: oklch(86.9% 0.022 252.894); /* slate-300 */
     --color-ink-muted: oklch(70.4% 0.04 256.788); /* slate-400 */
@@ -72,9 +72,6 @@
     --color-seen: oklch(32% 0.043 258); /* between slate-800 and slate-700 */
     --color-seen-hover: oklch(37.2% 0.044 257.287); /* slate-700 */
     --color-seen-ink: oklch(75% 0.035 256); /* between slate-400 and slate-300: AA on the band */
-    --color-marker-row: oklch(51.1% 0.262 276.966); /* indigo-600 */
-    --color-marker-row-hover: oklch(45.7% 0.24 277.023); /* indigo-700 */
-    --color-on-marker-row: oklch(100% 0 0); /* white */
     --color-marker: oklch(25.7% 0.09 281.288); /* indigo-950 */
     --color-marker-hover: oklch(35.9% 0.144 278.697); /* indigo-900 */
     --color-marker-line: oklch(58.5% 0.233 277.117); /* indigo-500 */
@@ -89,6 +86,7 @@
 body {
   margin: 0;
   min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background-color: var(--color-canvas);
   color: var(--color-ink);
 }

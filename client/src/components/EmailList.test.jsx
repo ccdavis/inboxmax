@@ -94,10 +94,13 @@ describe('EmailList', () => {
     }
   });
 
-  it('greys out seen emails in search results too', () => {
+  it('greys out seen emails in search results too, without showing or moving the watermark', () => {
     renderList({ searchQuery: 'e' });
     expect(rowFor('Newest').className).toContain('bg-canvas');
     expect(rowFor('Seen long ago').className).toContain('bg-seen');
+    expect(rowFor('Marker').className).not.toContain('bg-marker-row');
+    expect(screen.queryByLabelText('Last seen marker')).toBeNull();
+    expect(screen.queryByRole('button', { name: /as the last one seen/ })).toBeNull();
   });
 
   it('shows everything as new when there is no marker yet', () => {

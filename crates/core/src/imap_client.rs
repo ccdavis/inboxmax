@@ -76,7 +76,7 @@ pub trait MailFetcher: Send + Sync {
         Err(AppError::BadRequest("Moving mail is not available".into()))
     }
 
-    /// Move a message back to the inbox from Trash or the archive, found by
+    /// Move a message back to the inbox from Trash, Archive, or Junk, found by
     /// its Message-ID (moving gives it a new UID). Returns its inbox UID.
     async fn restore_message(
         &self,
@@ -97,6 +97,20 @@ pub trait MailFetcher: Send + Sync {
     ) -> AppResult<Attachment> {
         let _ = (credentials, uid, index);
         Err(AppError::NotFound("Attachment not found".into()))
+    }
+
+    /// Several attachments of one inbox message, fetched in one trip where possible.
+    async fn fetch_attachments(
+        &self,
+        credentials: &MailCredentials,
+        uid: u32,
+        indexes: &[usize],
+    ) -> AppResult<Vec<Attachment>> {
+        let mut out = Vec::with_capacity(indexes.len());
+        for &index in indexes {
+            out.push(self.fetch_attachment(credentials, uid, index).await?);
+        }
+        Ok(out)
     }
 
     /// The server folders the account has, besides the inbox.
@@ -141,6 +155,24 @@ pub trait MailFetcher: Send + Sync {
         Err(AppError::NotFound("Attachment not found".into()))
     }
 
+    /// Several attachments of one server-folder message, fetched in one trip where possible.
+    async fn fetch_folder_attachments(
+        &self,
+        credentials: &MailCredentials,
+        folder: Folder,
+        uid: u32,
+        indexes: &[usize],
+    ) -> AppResult<Vec<Attachment>> {
+        let mut out = Vec::with_capacity(indexes.len());
+        for &index in indexes {
+            out.push(
+                self.fetch_folder_attachment(credentials, folder, uid, index)
+                    .await?,
+            );
+        }
+        Ok(out)
+    }
+
     async fn search(
         &self,
         credentials: &MailCredentials,
@@ -150,7 +182,7 @@ pub trait MailFetcher: Send + Sync {
     async fn verify_credentials(&self, credentials: &MailCredentials) -> AppResult<()>;
 }
 
-/// Real implementation that talks to IMAP servers.
+/// Real implementation that talks to IMAP and SMTP servers.
 pub struct RealMailFetcher;
 
 #[async_trait::async_trait]
@@ -191,7 +223,7 @@ impl MailFetcher for RealMailFetcher {
                 let destination = folder_for(&mut session, to).await?;
                 select(&mut session, "INBOX").await?;
                 let present = session
-                    .uid_search(format!("UID {uid}"))
+                    .uid_search(format!("UID {uid} UNDELETED"))
                     .await
                     .map_err(|e| AppError::Imap(format!("SEARCH failed: {e}")))?;
                 if !present.contains(&uid) {
@@ -253,14 +285,33 @@ impl MailFetcher for RealMailFetcher {
         .await
     }
 
+    async fn fetch_attachments(
+        &self,
+        credentials: &MailCredentials,
+        uid: u32,
+        indexes: &[usize],
+    ) -> AppResult<Vec<Attachment>> {
+        if indexes.is_empty() {
+            return Ok(Vec::new());
+        }
+        run_with_timeout(async {
+            let mut session = connect(credentials).await?;
+            let fetched = fetch_raw(&mut session, "INBOX", uid, "(UID BODY.PEEK[])").await;
+            let _ = session.logout().await;
+            let raw = fetched?.0;
+            crate::attachment::extract_many(&raw, indexes)
+        })
+        .await
+    }
+
     async fn list_folders(&self, credentials: &MailCredentials) -> AppResult<Vec<FolderInfo>> {
         run_with_timeout(async {
             let mut session = connect(credentials).await?;
             let folders = folder_names(&mut session).await;
             let _ = session.logout().await;
             let folders = folders?;
-            // Gmail's archive is All Mail, which also holds everything else;
-            // it is shown, but only once even if it matches twice.
+            // A server folder carrying multiple special-use attributes should
+            // appear only once.
             let mut found: Vec<FolderInfo> = Vec::new();
             for kind in Folder::ALL {
                 if let Some(name) = locate(&folders, kind)
@@ -329,6 +380,30 @@ impl MailFetcher for RealMailFetcher {
             .await;
             let _ = session.logout().await;
             crate::attachment::extract(&fetched?.0, index)
+        })
+        .await
+    }
+
+    async fn fetch_folder_attachments(
+        &self,
+        credentials: &MailCredentials,
+        folder: Folder,
+        uid: u32,
+        indexes: &[usize],
+    ) -> AppResult<Vec<Attachment>> {
+        if indexes.is_empty() {
+            return Ok(Vec::new());
+        }
+        run_with_timeout(async {
+            let mut session = connect(credentials).await?;
+            let fetched = async {
+                let name = existing_folder(&mut session, folder).await?;
+                fetch_raw(&mut session, &name, uid, "(UID BODY.PEEK[])").await
+            }
+            .await;
+            let _ = session.logout().await;
+            let raw = fetched?.0;
+            crate::attachment::extract_many(&raw, indexes)
         })
         .await
     }
@@ -503,24 +578,32 @@ async fn folder_names(session: &mut ImapSession) -> AppResult<Vec<async_imap::ty
         .map_err(|e| AppError::Imap(format!("LIST failed: {e}")))
 }
 
-/// The folder the server marks with a special-use attribute (the first
-/// kind in `special` that any folder has), else the first of `names` it has.
+/// The selectable folder the server marks with a special-use attribute (the
+/// first kind in `special` that any folder has), else the first of `names` it has.
 fn find_folder(
     folders: &[async_imap::types::Name],
     special: &[fn(&NameAttribute<'_>) -> bool],
     names: &[&str],
 ) -> Option<String> {
+    let selectable = |folder: &&async_imap::types::Name| {
+        !folder
+            .attributes()
+            .iter()
+            .any(|attr| matches!(attr, NameAttribute::NoSelect))
+    };
     special
         .iter()
         .find_map(|is_kind| {
             folders
                 .iter()
+                .filter(selectable)
                 .find(|folder| folder.attributes().iter().any(is_kind))
         })
         .or_else(|| {
             names.iter().find_map(|candidate| {
                 folders
                     .iter()
+                    .filter(selectable)
                     .find(|folder| folder.name().eq_ignore_ascii_case(candidate))
             })
         })
@@ -687,10 +770,11 @@ async fn find_message_id(session: &mut ImapSession, message_id: &str) -> AppResu
         return Ok(Vec::new());
     }
     // HEADER matches substrings ("123@x" is in "<99123@x>"), so the
-    // candidates are checked against the whole ID.
+    // candidates are checked against the whole ID. UNDELETED excludes messages
+    // already moved on servers without MOVE/UIDPLUS.
     let candidates = newest_uid_strings(
         session
-            .uid_search(format!("HEADER Message-ID \"{id}\""))
+            .uid_search(format!("HEADER Message-ID \"{id}\" UNDELETED"))
             .await
             .map_err(|e| AppError::Imap(format!("SEARCH failed: {e}")))?,
         MAX_MESSAGE_ID_MATCHES,
@@ -747,6 +831,8 @@ pub struct EmailEnvelope {
     pub uid: u32,
     pub subject: String,
     pub from: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
     pub date: Option<DateTime<Utc>>,
     /// Without angle brackets. Identifies the message after a move changes
     /// its UID, as undoing a delete needs.
@@ -811,11 +897,22 @@ async fn run_with_timeout<T>(future: impl Future<Output = AppResult<T>>) -> AppR
 
 /// Connect to an IMAP server and return an authenticated session.
 pub async fn connect(credentials: &MailCredentials) -> AppResult<ImapSession> {
-    let address = resolve_public_address(&credentials.host, credentials.port).await?;
-    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
-        .await
-        .map_err(|_| AppError::Imap("TCP connect timed out".into()))?
-        .map_err(|e| AppError::Imap(format!("TCP connect failed: {e}")))?;
+    let addresses = resolve_public_addresses(&credentials.host, credentials.port).await?;
+    let mut last_error = None;
+    let mut tcp = None;
+    for address in addresses {
+        match timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => {
+                tcp = Some(stream);
+                break;
+            }
+            Ok(Err(e)) => last_error = Some(AppError::Imap(format!("TCP connect failed: {e}"))),
+            Err(_) => last_error = Some(AppError::Imap("TCP connect timed out".into())),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        last_error.unwrap_or_else(|| AppError::Imap("TCP connect failed".into()))
+    })?;
 
     let tcp_compat = tcp.compat();
 
@@ -867,23 +964,22 @@ pub async fn fetch_envelopes_since(
         });
     }
 
-    let uid_list: Vec<String> = uids.iter().map(|u| u.to_string()).collect();
-    let uid_set = uid_list.join(",");
-
-    let messages = session
-        .uid_fetch(&uid_set, "(UID ENVELOPE)")
-        .await
-        .map_err(|e| AppError::Imap(format!("FETCH failed: {e}")))?;
-
-    let collected: Vec<_> = messages
-        .try_collect()
-        .await
-        .map_err(|e| AppError::Imap(format!("FETCH stream failed: {e}")))?;
-
     let mut envelopes = Vec::new();
-    for msg in &collected {
-        if let Some(env) = parse_envelope(msg) {
-            envelopes.push(env);
+    for uid_set in uid_set_chunks(uids) {
+        let messages = session
+            .uid_fetch(&uid_set, "(UID ENVELOPE)")
+            .await
+            .map_err(|e| AppError::Imap(format!("FETCH failed: {e}")))?;
+
+        let collected: Vec<_> = messages
+            .try_collect()
+            .await
+            .map_err(|e| AppError::Imap(format!("FETCH stream failed: {e}")))?;
+
+        for msg in &collected {
+            if let Some(env) = parse_envelope(msg) {
+                envelopes.push(env);
+            }
         }
     }
 
@@ -892,6 +988,42 @@ pub async fn fetch_envelopes_since(
         envelopes,
         uid_validity: mailbox.uid_validity,
     })
+}
+
+/// Compress UIDs into IMAP ranges (`1:5,8`) and split into bounded command chunks.
+fn uid_set_chunks(uids: impl IntoIterator<Item = u32>) -> Vec<String> {
+    const MAX_RANGES_PER_CHUNK: usize = 200;
+    let mut sorted: Vec<u32> = uids.into_iter().collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut start = sorted[0];
+    let mut end = start;
+    for uid in sorted.into_iter().skip(1) {
+        if uid == end.saturating_add(1) {
+            end = uid;
+        } else {
+            ranges.push(if start == end {
+                start.to_string()
+            } else {
+                format!("{start}:{end}")
+            });
+            start = uid;
+            end = uid;
+        }
+    }
+    ranges.push(if start == end {
+        start.to_string()
+    } else {
+        format!("{start}:{end}")
+    });
+    ranges
+        .chunks(MAX_RANGES_PER_CHUNK)
+        .map(|chunk| chunk.join(","))
+        .collect()
 }
 
 /// A message's raw source and the server's delivery time, by UID in `mailbox`.
@@ -911,10 +1043,11 @@ async fn fetch_raw(
         .await
         .map_err(|e| AppError::Imap(format!("FETCH stream failed: {e}")))?;
 
-    // Servers may interleave unsolicited FETCH responses for other messages.
+    // Servers may interleave unsolicited FETCH responses (including a
+    // body-less FLAGS (\Seen) update for the same UID).
     let msg = collected
         .iter()
-        .find(|msg| msg.uid == Some(uid))
+        .find(|msg| msg.uid == Some(uid) && msg.body().is_some())
         .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
     Ok((
         msg.body().unwrap_or_default().to_vec(),
@@ -988,7 +1121,25 @@ pub async fn search_emails(
     session: &mut ImapSession,
     query: &str,
 ) -> AppResult<Vec<EmailEnvelope>> {
-    newest_matching(session, "INBOX", &build_search_query(query), 50).await
+    let sanitized = sanitize_imap_query(query);
+    if sanitized.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let use_literal_plus = if sanitized.is_ascii() {
+        false
+    } else {
+        session
+            .capabilities()
+            .await
+            .is_ok_and(|caps| caps.has_str("LITERAL+") || caps.has_str("LITERAL-"))
+    };
+    newest_matching(
+        session,
+        "INBOX",
+        &build_search_query_with(&sanitized, use_literal_plus),
+        50,
+    )
+    .await
 }
 
 /// The newest `limit` messages in `mailbox` matching SEARCH `criteria`,
@@ -1042,18 +1193,20 @@ fn parse_envelope(msg: &Fetch) -> Option<EmailEnvelope> {
         uid,
         subject: decode_header_text(envelope.subject.as_ref()),
         from: format_addresses(envelope.from.as_ref()),
+        to: format_addresses(envelope.to.as_ref()),
         date: parse_imap_date(envelope.date.as_ref()),
         message_id: envelope.message_id.as_ref().and_then(|id| {
             let id = String::from_utf8_lossy(id);
-            let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+            let id = id.trim().trim_start_matches('<').trim_end_matches('>').trim();
             (!id.is_empty()).then(|| id.to_string())
         }),
     })
 }
 
-/// Resolve a mail server's host name, accepting only public addresses so
-/// neither IMAP nor SMTP can be aimed at the local network.
-pub(crate) async fn resolve_public_address(host: &str, port: u16) -> AppResult<SocketAddr> {
+/// Resolve a mail server's host name, returning all public addresses so
+/// callers can fall back across dual-stack IPv6/IPv4 targets without ever
+/// reaching the local network.
+pub(crate) async fn resolve_public_addresses(host: &str, port: u16) -> AppResult<Vec<SocketAddr>> {
     if host.is_empty() || host.len() > 253 || host.contains(['\0', '/', '\\']) {
         return Err(AppError::BadRequest("Invalid mail server host".into()));
     }
@@ -1063,12 +1216,16 @@ pub(crate) async fn resolve_public_address(host: &str, port: u16) -> AppResult<S
         .map_err(|_| AppError::Imap("DNS lookup timed out".into()))?
         .map_err(|e| AppError::Imap(format!("DNS lookup failed: {e}")))?;
 
-    addresses
+    let public: Vec<SocketAddr> = addresses
         .into_iter()
-        .find(|address| is_public_ip(address.ip()))
-        .ok_or_else(|| {
-            AppError::BadRequest("Mail server host must resolve to a public address".into())
-        })
+        .filter(|address| is_public_ip(address.ip()))
+        .collect();
+    if public.is_empty() {
+        return Err(AppError::BadRequest(
+            "Mail server host must resolve to a public address".into(),
+        ));
+    }
+    Ok(public)
 }
 
 fn is_public_ip(ip: IpAddr) -> bool {
@@ -1164,22 +1321,26 @@ fn format_addresses(addrs: Option<&Vec<imap_proto::types::Address<'_>>>) -> Stri
     };
     addrs
         .iter()
-        .map(|a| {
-            let name = Some(decode_header_text(a.name.as_ref())).filter(|n| !n.is_empty());
-            let mailbox = a
-                .mailbox
-                .as_ref()
-                .map(|m| String::from_utf8_lossy(m).to_string())
-                .unwrap_or_default();
+        .filter_map(|a| {
             let host = a
                 .host
                 .as_ref()
                 .map(|h| String::from_utf8_lossy(h).to_string())
                 .unwrap_or_default();
+            let mailbox = a
+                .mailbox
+                .as_ref()
+                .map(|m| String::from_utf8_lossy(m).to_string())
+                .unwrap_or_default();
+            let name = Some(decode_header_text(a.name.as_ref())).filter(|n| !n.is_empty());
+            // RFC 3501 §7.4.2 uses host == NIL for address-group start/end sentinels.
+            if host.is_empty() && name.is_none() {
+                return None;
+            }
             match (name, host.is_empty()) {
-                (Some(name), _) => name,
-                (None, true) => mailbox,
-                (None, false) => format!("{mailbox}@{host}"),
+                (Some(name), _) => Some(name),
+                (None, true) => None,
+                (None, false) => Some(format!("{mailbox}@{host}")),
             }
         })
         .collect::<Vec<_>>()
@@ -1187,15 +1348,23 @@ fn format_addresses(addrs: Option<&Vec<imap_proto::types::Address<'_>>>) -> Stri
 }
 
 /// Build the SEARCH criteria for a subject-or-sender query. Non-ASCII terms
-/// need an explicit CHARSET or many servers reject the command.
-fn build_search_query(query: &str) -> String {
-    let sanitized = sanitize_imap_query(query);
-    let criteria = format!("OR SUBJECT \"{sanitized}\" FROM \"{sanitized}\"");
+/// declare `CHARSET UTF-8` and use non-synchronizing literals (`LITERAL+` /
+/// `LITERAL-`) when the server supports them, as RFC 3501 forbids 8-bit octets
+/// inside quoted strings.
+fn build_search_query_with(sanitized: &str, use_literal_plus: bool) -> String {
     if sanitized.is_ascii() {
-        criteria
+        format!("OR SUBJECT \"{sanitized}\" FROM \"{sanitized}\"")
+    } else if use_literal_plus {
+        let len = sanitized.len();
+        format!("CHARSET UTF-8 OR SUBJECT {{{len}+}}\r\n{sanitized} FROM {{{len}+}}\r\n{sanitized}")
     } else {
-        format!("CHARSET UTF-8 {criteria}")
+        format!("CHARSET UTF-8 OR SUBJECT \"{sanitized}\" FROM \"{sanitized}\"")
     }
+}
+
+#[cfg(test)]
+fn build_search_query(query: &str) -> String {
+    build_search_query_with(&sanitize_imap_query(query), false)
 }
 
 /// Sanitize user input for use inside IMAP quoted strings.
@@ -1220,8 +1389,9 @@ fn parse_imap_date(date: Option<&std::borrow::Cow<'_, [u8]>>) -> Option<DateTime
 #[cfg(test)]
 mod tests {
     use super::{
-        MailAddress, build_search_query, decode_header_text, is_public_ip, new_folder_name,
-        newest_uid_strings, parse_message, quoted_mailbox,
+        MailAddress, build_search_query, build_search_query_with, decode_header_text,
+        is_public_ip, new_folder_name, newest_uid_strings, parse_message, quoted_mailbox,
+        uid_set_chunks,
     };
     use chrono::{TimeZone, Utc};
     use std::borrow::Cow;
@@ -1320,6 +1490,16 @@ mod tests {
             build_search_query("café \"x\""),
             "CHARSET UTF-8 OR SUBJECT \"café x\" FROM \"café x\""
         );
+        assert_eq!(
+            build_search_query_with("café", true),
+            "CHARSET UTF-8 OR SUBJECT {5+}\r\ncafé FROM {5+}\r\ncafé"
+        );
+    }
+
+    #[test]
+    fn uid_set_chunks_compresses_ranges() {
+        assert_eq!(uid_set_chunks([5, 1, 2, 3, 8, 9, 3]), ["1:3,5,8:9"]);
+        assert!(uid_set_chunks([]).is_empty());
     }
 
     #[test]

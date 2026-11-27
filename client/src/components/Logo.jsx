@@ -1,4 +1,4 @@
-/** The gradient "Μ" mark plus the "Inbox Max" wordmark. */
+/** The gradient "Μ" mark. */
 export function LogoMark({ className = '' }) {
   return (
     <span
@@ -10,6 +10,7 @@ export function LogoMark({ className = '' }) {
   );
 }
 
+/** The "Inbox Max" wordmark. */
 export function Wordmark({ className = '', boldClassName = 'font-bold' }) {
   return (
     <span className={`tracking-tight text-ink ${className}`}>

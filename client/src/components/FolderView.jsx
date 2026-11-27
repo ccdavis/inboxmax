@@ -79,13 +79,19 @@ export default function FolderView({ accountId, folder, onSelect, onBack, reload
           title="Refresh"
           aria-label={`Refresh ${label}`}
         >
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <svg className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
         </button>
       </div>
 
       <div ref={listRef} className="flex-1 overflow-y-auto bg-canvas">
+        {loading && count === 0 && (
+          <div className="flex flex-col items-center justify-center py-16 gap-3">
+            <Spinner label={`Loading ${label}`} />
+            <p className="text-sm text-ink-muted">Loading {label}…</p>
+          </div>
+        )}
         {state.error && !loading && (
           <div role="alert" className="m-4 bg-danger-bg text-danger-ink text-sm px-4 py-3 rounded-lg border border-danger-line">
             Could not open {label}: {state.error}
@@ -98,22 +104,25 @@ export default function FolderView({ accountId, folder, onSelect, onBack, reload
           <ul aria-label={`Messages in ${label}`}>
             {state.emails.map((email) => {
               const subject = email.subject || '(no subject)';
+              const recipient = folder.kind === 'sent' ? email.to?.trim() : '';
+              const person = recipient || email.from;
+              const personLabel = recipient ? `To: ${senderName(recipient)}` : senderName(email.from);
               return (
                 <li key={email.uid} data-uid={email.uid} className="border-b border-line-subtle">
                   <button
                     type="button"
                     onClick={() => onSelect(email)}
-                    aria-label={`${senderName(email.from)}: ${subject}`}
+                    aria-label={`${personLabel}: ${subject}`}
                     className="flex w-full items-center gap-2.5 py-2 px-3 text-left hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
                   >
                     <span
-                      className={`${senderColor(email.from)} w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0`}
+                      className={`${senderColor(person)} w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0`}
                       aria-hidden="true"
                     >
-                      {senderInitial(email.from)}
+                      {senderInitial(person)}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-xs truncate font-medium text-ink">{senderName(email.from)}</span>
+                      <span className="block text-xs truncate font-medium text-ink">{personLabel}</span>
                       <span className={`block text-xs truncate ${email.subject ? 'text-ink-soft' : 'italic text-ink-muted'}`}>
                         {subject}
                       </span>

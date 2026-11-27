@@ -1,16 +1,26 @@
 // Keeping keyboard and screen-reader users in place when a list changes.
 
 /**
- * Focus the row for `uid` in `container` (rows are `li[data-uid]`, newest
- * first), or, unless `exact`, where it was: the next row down, else the
- * last. With no `uid`, no such row, or no rows, `fallback` (a heading, say)
- * gets focus, so it never drops to the page.
+ * Focus the row matching `uid` inside `container` (`li[data-uid]`).
+ * If that row is gone and `exact` is false, prefer the first remaining row in
+ * `afterUids` (visual order after the removed row), else the first remaining
+ * row with a lower UID, else the last row; otherwise focus `fallback`.
  */
-export function focusRow(container, uid, fallback, { exact = false } = {}) {
+export function focusRow(container, uid, fallback, { exact = false, afterUids } = {}) {
   const rows = uid == null ? [] : [...(container?.querySelectorAll('li[data-uid]') ?? [])];
   const at = (row) => Number(row.dataset.uid);
-  const row = rows.find((r) => at(r) === uid)
-    ?? (exact ? undefined : rows.find((r) => at(r) < uid) ?? rows.at(-1));
+  const nextInOrder = () => {
+    if (Array.isArray(afterUids)) {
+      const byUid = new Map(rows.map((r) => [at(r), r]));
+      for (const candidate of afterUids) {
+        const match = byUid.get(candidate);
+        if (match) return match;
+      }
+      return rows.at(-1);
+    }
+    return rows.find((r) => at(r) < uid) ?? rows.at(-1);
+  };
+  const row = rows.find((r) => at(r) === uid) ?? (exact ? undefined : nextInOrder());
   const target = row?.querySelector('button') ?? fallback;
   target?.focus();
 }

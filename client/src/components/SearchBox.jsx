@@ -7,6 +7,9 @@ export default function SearchBox({ onSearch, onClear }) {
     e.preventDefault();
     if (query.trim()) {
       onSearch(query.trim());
+    } else {
+      // Do not bubble empty submits to the mobile drawer wrapper.
+      e.stopPropagation();
     }
   };
 

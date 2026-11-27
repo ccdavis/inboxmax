@@ -72,9 +72,18 @@ describe('replyDraft', () => {
     expect(draft).toMatchObject({ in_reply_to: null, references: [] });
   });
 
-  it('quotes the HTML body when there is no plain-text one', () => {
+  it('quotes the HTML body when there is no plain-text one (or it is blank)', () => {
     const draft = replyDraft(message({ body_text: null, body_html: '<p>Hello <b>there</b></p><p>Bye</p>' }), { me: ME });
     expect(draft.body).toContain('> Hello there\n>\n> Bye');
+    const blankPlain = replyDraft(message({ body_text: '   \r\n', body_html: '<p>HTML body</p>' }), { me: ME });
+    expect(blankPlain.body).toContain('> HTML body');
+  });
+
+  it('focuses To when replying to a note-to-self leaves no recipients', () => {
+    const note = message({ from: [MINE], to: [MINE], cc: [] });
+    const draft = replyDraft(note, { me: ME });
+    expect(draft.to).toEqual([]);
+    expect(draft.focus).toBe('to');
   });
 
   it('knows when Reply all reaches more people', () => {
@@ -109,9 +118,10 @@ describe('forwardDraft', () => {
 describe('htmlToText', () => {
   it('keeps structure and writes out link targets', () => {
     const html = '<style>p{}</style><h2>Title</h2><p>Read <a href="https://x.example/doc">the docs</a> or '
-      + '<a href="https://x.example">https://x.example</a>.<br>Next line</p><ul><li>One</li><li>Two</li></ul>';
+      + '<a href="https://x.example">https://x.example</a> or <a href="mailto:a@x.example">a@x.example</a>.<br>Next line</p>'
+      + '<table><tr><td>Total</td><td>$42.00</td></tr></table><ul><li>One</li><li>Two</li></ul>';
     expect(htmlToText(html)).toBe(
-      'Title\n\nRead the docs (https://x.example/doc) or https://x.example.\nNext line\n\n- One\n- Two',
+      'Title\n\nRead the docs (https://x.example/doc) or https://x.example or a@x.example.\nNext line\n\nTotal $42.00\n\n- One\n- Two',
     );
   });
 });
@@ -141,6 +151,9 @@ describe('mailtoDraft', () => {
     // Only the first ? and = split.
     const marks = mailtoDraft('mailto:x@y.example?subject=Coming?&body=a=b');
     expect([marks.subject, marks.body]).toEqual(['Coming?', 'a=b']);
+    // Duplicate addresses and surrounding whitespace are cleaned up.
+    const deduped = mailtoDraft('  mailto:a@x.example?to=A@x.example,b@x.example ');
+    expect(deduped.to.map((a) => a.email)).toEqual(['a@x.example', 'b@x.example']);
   });
 });
 
