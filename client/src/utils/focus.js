@@ -35,3 +35,38 @@ export function mayMoveFocus(container, { force = false } = {}) {
   const current = document.activeElement;
   return force || !current || current === document.body || Boolean(container?.contains(current));
 }
+
+/** A key pressed on its own, with no modifier held. */
+export const isPlainKey = (e) => !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+/** Whether typing belongs to `element` itself: a text field or editable text. */
+export const isEditable = (element) =>
+  Boolean(element?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]'));
+
+const shown = (element) => !element.closest('[hidden], [inert]');
+
+/**
+ * Move focus into the main pane: onto the email list's current row, or
+ * else the heading of whatever is showing there (a message, an empty list).
+ */
+export function focusMainPane() {
+  const main = document.querySelector('main');
+  if (!main) return false;
+  const target = [...main.querySelectorAll('li[data-uid] button[data-row-main][tabindex="0"]')].find(shown)
+    ?? [...main.querySelectorAll('h1[tabindex], h2[tabindex]')].find(shown);
+  target?.focus();
+  return Boolean(target);
+}
+
+/**
+ * Move focus into the sidebar: onto what is open there (the mailbox, folder
+ * or email being shown), or else its first control. Does nothing while the
+ * sidebar is a closed drawer.
+ */
+export function focusSidebar() {
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar || !shown(sidebar)) return false;
+  const target = sidebar.querySelector('nav [aria-current]') ?? sidebar.querySelector('nav button');
+  target?.focus();
+  return Boolean(target);
+}

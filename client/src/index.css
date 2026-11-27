@@ -30,15 +30,16 @@
 
   /*
    * Email list states. Seen rows are a clearly recessed grey band with
-   * washed-out text; the last-seen row is a solid highlight across the list,
-   * like a selected message, marking where new mail ends.
+   * washed-out text. The highlighted row (where the keyboard is) is the one
+   * solid band in the list; the same color in light and dark mode, since
+   * white text reads on it in both.
    */
   --color-seen: oklch(86.9% 0.022 252.894); /* slate-300 */
   --color-seen-hover: oklch(82% 0.028 255); /* between slate-300 and slate-400 */
   --color-seen-ink: oklch(44.6% 0.043 257.281); /* slate-600: AA on the band */
-  --color-marker-row: oklch(51.1% 0.262 276.966); /* indigo-600 */
-  --color-marker-row-hover: oklch(45.7% 0.24 277.023); /* indigo-700 */
-  --color-on-marker-row: oklch(100% 0 0); /* white */
+  --color-cursor: oklch(51.1% 0.262 276.966); /* indigo-600 */
+  --color-cursor-hover: oklch(45.7% 0.24 277.023); /* indigo-700 */
+  --color-on-cursor: oklch(100% 0 0); /* white */
   --color-marker: oklch(93% 0.034 272.788); /* indigo-100 */
   --color-marker-hover: oklch(87% 0.065 274.039); /* indigo-200 */
   --color-marker-line: oklch(67.3% 0.182 276.935); /* indigo-400 */
@@ -89,4 +90,19 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background-color: var(--color-canvas);
   color: var(--color-ink);
+}
+
+/*
+ * The sidebar control the keyboard is on gets the same solid band as the
+ * highlighted email row, so it is as easy to find. Outside any layer, so it
+ * wins over the controls' own colors. Controls that keep their own look
+ * when focused (a row's small ✕, the red Remove) opt out.
+ */
+#sidebar nav button:focus:not([data-row-action], [data-plain-focus]) {
+  background-color: var(--color-cursor);
+}
+
+#sidebar nav button:focus:not([data-row-action], [data-plain-focus]),
+#sidebar nav button:focus:not([data-row-action], [data-plain-focus]) * {
+  color: var(--color-on-cursor);
 }

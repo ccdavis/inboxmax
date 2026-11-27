@@ -96,4 +96,30 @@ describe('Layout on a wide screen', () => {
     expect(sidebar()).not.toHaveAttribute('inert');
     expect(screen.getByRole('main')).not.toHaveAttribute('inert');
   });
+
+  it('moves through the sidebar with Up and Down, and opens and folds sections with Right and Left', () => {
+    renderLayout();
+    const press = (key) => fireEvent.keyDown(document.activeElement, { key });
+    const search = screen.getByLabelText('Search emails by subject or sender');
+    const today = screen.getByRole('button', { name: /Today/ });
+    search.focus();
+    press('ArrowDown');
+    expect(today).toHaveFocus();
+    // The top and bottom hold.
+    press('ArrowDown');
+    expect(today).toHaveFocus();
+
+    press('ArrowRight');
+    expect(today).toHaveAttribute('aria-expanded', 'true');
+    press('ArrowDown');
+    expect(screen.getByRole('button', { name: 'Ann: Hello' })).toHaveFocus();
+    press('ArrowUp');
+    press('ArrowLeft');
+    expect(today).toHaveAttribute('aria-expanded', 'false');
+    press('ArrowUp');
+    expect(search).toHaveFocus();
+    // In the search box, Left and Right move the text cursor.
+    press('ArrowRight');
+    expect(search).toHaveFocus();
+  });
 });

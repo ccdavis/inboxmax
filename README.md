@@ -2,11 +2,22 @@
 
 An email client for people who scan subject lines. Shows emails since you last opened the app, with a "remember this" bookmark feature.
 
-New emails sit at the top. Below them, the last one you had seen is highlighted across the list,
-like a selected message, and everything older is a greyed-out band, so you can see where you left off.
-The marker advances when you leave the page or choose "Mark all seen", or you can place it yourself
-(click ▾ on a row, or use the ↑/↓ keys in the list).
+New emails sit at the top. Below them an "Already seen" line marks where you left off, and everything
+under it is a greyed-out band. The line advances when you leave the page or choose "Mark all seen", or
+you can place it yourself (▾ on a row).
 The interface follows your system's light or dark mode.
+
+Everything works from the keyboard. The email the keyboard is on is one solid highlighted band:
+
+| Key | In the email list | In a message | In the sidebar |
+|-----|-------------------|--------------|----------------|
+| ↑ / ↓ | Move the highlight (Home / End for the ends) | Scroll | Move between items |
+| Enter or → | Open the highlighted email | | Enter chooses; → opens a folded section, or else goes to the list |
+| ← | Go to the sidebar | Back to the list (also Alt+← or Ctrl+←) | Fold an open section |
+| Esc | Leave search results or a server folder | Back to the list | |
+| Tab | On to the highlighted email's own buttons, then out of the list | | |
+
+The list has the keyboard when the app opens, so the arrow keys work straight away.
 
 Works with IMAP providers that support password or app-password authentication
 (Gmail, Outlook, Yahoo, Fastmail, and others), and handles several mailboxes side by side.

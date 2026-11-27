@@ -59,6 +59,7 @@ export default function RememberedList({ remembered, selectedUid, onForget, onSe
                 </button>
                 <button
                   type="button"
+                  data-row-action
                   onClick={() => {
                     focusAfterForget.current = index;
                     onForget(r.email_uid);

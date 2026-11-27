@@ -399,6 +399,49 @@ describe('EmailReader', () => {
     });
   });
 
+  describe('going back with the keyboard', () => {
+    async function renderOpen(onBack) {
+      api.getEmail.mockResolvedValue({
+        uid: 1, subject: 'Hello', from: [{ name: 'Ann', email: 'ann@example.com' }], to: [], date: null,
+        body_text: 'Hi', attachments: [],
+      });
+      render(
+        <>
+          <input aria-label="Outside" />
+          <EmailReader emailUid={1} onBack={onBack} />
+        </>,
+      );
+      await screen.findByRole('heading', { name: 'Hello' });
+    }
+
+    it('goes back with Escape or Left arrow, alone or with Alt or Ctrl', async () => {
+      const onBack = vi.fn();
+      await renderOpen(onBack);
+      const heading = screen.getByRole('heading', { name: 'Hello' });
+      expect(heading).toHaveFocus();
+      fireEvent.keyDown(heading, { key: 'Escape' });
+      fireEvent.keyDown(heading, { key: 'ArrowLeft' });
+      fireEvent.keyDown(heading, { key: 'ArrowLeft', altKey: true });
+      fireEvent.keyDown(heading, { key: 'ArrowLeft', ctrlKey: true });
+      expect(onBack).toHaveBeenCalledTimes(4);
+      // With nothing focused, the keys still mean the open message.
+      heading.blur();
+      fireEvent.keyDown(document.body, { key: 'ArrowLeft' });
+      expect(onBack).toHaveBeenCalledTimes(5);
+    });
+
+    it('leaves other keys, selecting with Shift, and keys pressed elsewhere alone', async () => {
+      const onBack = vi.fn();
+      await renderOpen(onBack);
+      const heading = screen.getByRole('heading', { name: 'Hello' });
+      fireEvent.keyDown(heading, { key: 'ArrowRight' });
+      fireEvent.keyDown(heading, { key: 'ArrowLeft', shiftKey: true });
+      fireEvent.keyDown(screen.getByLabelText('Outside'), { key: 'ArrowLeft' });
+      fireEvent.keyDown(screen.getByLabelText('Outside'), { key: 'Escape' });
+      expect(onBack).not.toHaveBeenCalled();
+    });
+  });
+
   it('shows load errors with a way back', async () => {
     api.getEmail.mockRejectedValue(new Error('Message not found'));
     const onBack = vi.fn();

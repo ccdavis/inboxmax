@@ -51,7 +51,7 @@ describe('Inbox Max desktop features', () => {
 
       await click(session, 'button', 'Try the demo mailbox');
       await session.find('main h2', { text: '4 new' });
-      await session.find('main li [aria-label="Last seen marker"]');
+      await session.find('main [role="separator"][aria-label^="Already seen"]');
       await session.find('aside', { text: 'Remembered' });
       await session.find('aside', { text: 'Flight confirmation' });
       await session.find('header', { text: 'demo@inboxmax.invalid' });

@@ -15,21 +15,9 @@ const ROW_STATES = {
     iconHover: 'hover:text-ink',
     dangerHover: 'hover:text-danger-ink',
     starHover: 'hover:text-star',
+    star: 'text-star',
+    markHover: 'hover:text-marker-line',
     ring: 'focus-visible:ring-indigo-500',
-  },
-  // The last-seen marker: a solid highlight across the list, like a selected
-  // message, so where new mail ends is unmistakable.
-  watermark: {
-    row: 'bg-marker-row hover:bg-marker-row-hover border-l-marker-row border-b border-b-marker-row',
-    avatar: 'ring-2 ring-on-marker-row/70',
-    sender: 'font-semibold text-on-marker-row',
-    subject: 'text-on-marker-row',
-    time: 'font-medium text-on-marker-row',
-    icon: 'text-on-marker-row/80',
-    iconHover: 'hover:text-on-marker-row',
-    dangerHover: 'hover:text-on-marker-row',
-    starHover: 'hover:text-on-marker-row',
-    ring: 'focus-visible:ring-on-marker-row',
   },
   // Already scanned: a recessed grey band with washed-out text.
   seen: {
@@ -42,7 +30,26 @@ const ROW_STATES = {
     iconHover: 'hover:text-ink',
     dangerHover: 'hover:text-danger-ink',
     starHover: 'hover:text-star',
+    star: 'text-star',
+    markHover: 'hover:text-marker-line',
     ring: 'focus-visible:ring-indigo-500',
+  },
+  // The highlighted row, where the keyboard is: one solid band across the
+  // list, the same whether the email is new or seen, so it cannot be missed.
+  cursor: {
+    row: 'bg-cursor hover:bg-cursor-hover border-l-cursor border-b border-b-cursor',
+    avatar: 'ring-2 ring-on-cursor/70',
+    sender: 'font-semibold text-on-cursor',
+    subject: 'text-on-cursor',
+    time: 'font-medium text-on-cursor',
+    icon: 'text-on-cursor/80',
+    iconHover: 'hover:text-on-cursor',
+    dangerHover: 'hover:text-on-cursor',
+    starHover: 'hover:text-on-cursor',
+    // Amber would vanish on the highlight, so a saved star goes white there.
+    star: 'text-on-cursor',
+    markHover: 'hover:text-on-cursor',
+    ring: 'focus-visible:ring-on-cursor',
   },
 };
 
@@ -53,25 +60,35 @@ const ACTION_BUTTON =
 const REVEAL_ON_HOVER = 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100';
 
 /**
- * One inbox header. Unseen rows are plain, the last-seen marker row is
- * highlighted, and rows older than it are a greyed-out band. `onMove(email,
- * 'archive' | 'trash')` offers Archive and Delete.
+ * One inbox header. New rows are plain and seen rows are a greyed-out band;
+ * the highlighted row (`isHighlighted`: where keyboard focus is) is a solid
+ * band. `isCurrent` marks the list's current row: the one the arrow keys
+ * move from, the only one in the Tab order, and outlined while focus is
+ * elsewhere. `onMove(email, 'archive' | 'trash')` offers Archive and Delete;
+ * `onSetWatermark` offers to put the last-seen line here, unless this row
+ * already is the last one seen (`isWatermark`).
  */
-export default function EmailRow({ email, onClick, isRemembered, onToggleRemember, isSeen, isWatermark, onSetWatermark, onMove }) {
-  const state = ROW_STATES[isWatermark ? 'watermark' : isSeen ? 'seen' : 'unseen'];
+export default function EmailRow({
+  email, onClick, isRemembered, onToggleRemember, isSeen, isWatermark, isCurrent, isHighlighted, onSetWatermark, onMove,
+}) {
+  const state = ROW_STATES[isHighlighted ? 'cursor' : isSeen ? 'seen' : 'unseen'];
   const subject = email.subject || '(no subject)';
-  // Amber would vanish on the marker highlight, so a saved star goes white there.
-  const starColor = isWatermark ? 'text-on-marker-row' : 'text-star';
+  const tabIndex = isCurrent ? 0 : -1;
 
   return (
     <li
       data-uid={email.uid}
-      className={`flex items-center border-l-[3px] pr-1 group transition ${state.row}`}
+      className={`flex items-center border-l-[3px] pr-1 group transition ${state.row} ${
+        isCurrent && !isHighlighted ? 'outline-2 -outline-offset-2 outline-marker-line' : ''
+      }`}
     >
       <button
         type="button"
+        data-row-main
+        tabIndex={tabIndex}
         onClick={() => onClick(email)}
-        className={`flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-2.5 pr-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset ${state.ring}`}
+        // No ring of its own: with focus here the whole row is the highlight.
+        className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-2.5 pr-2 text-left focus:outline-none"
       >
         <span
           className={`${senderColor(email.from)} w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0 ${state.avatar}`}
@@ -98,6 +115,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
             <button
               type="button"
               onClick={() => onMove(email, 'archive')}
+              tabIndex={tabIndex}
               className={`${ACTION_BUTTON} ${state.ring} ${state.icon} ${state.iconHover} ${REVEAL_ON_HOVER}`}
               title="Archive"
               aria-label={`Archive “${subject}”`}
@@ -107,6 +125,7 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
             <button
               type="button"
               onClick={() => onMove(email, 'trash')}
+              tabIndex={tabIndex}
               className={`${ACTION_BUTTON} ${state.ring} ${state.icon} ${state.dangerHover} ${REVEAL_ON_HOVER}`}
               title="Delete"
               aria-label={`Delete “${subject}”`}
@@ -118,8 +137,9 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
         <button
           type="button"
           onClick={() => onToggleRemember(email)}
+          tabIndex={tabIndex}
           className={`${ACTION_BUTTON} ${state.ring} text-base ${
-            isRemembered ? `${starColor} hover:opacity-80` : `${state.icon} ${state.starHover} ${REVEAL_ON_HOVER}`
+            isRemembered ? `${state.star} hover:opacity-80` : `${state.icon} ${state.starHover} ${REVEAL_ON_HOVER}`
           }`}
           title={isRemembered ? 'Forget this' : 'Remember this'}
           aria-label={isRemembered ? `Forget “${subject}”` : `Remember “${subject}”`}
@@ -128,18 +148,14 @@ export default function EmailRow({ email, onClick, isRemembered, onToggleRemembe
           <span aria-hidden="true">{isRemembered ? '★' : '☆'}</span>
         </button>
         {isWatermark ? (
-          <span
-            className="mx-1 shrink-0 rounded-full border border-on-marker-row/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-on-marker-row"
-            role="img"
-            aria-label="Last seen marker"
-          >
-            <span aria-hidden="true">Last seen</span>
-          </span>
+          // Keeps the other buttons in line with the rows around it.
+          <span className="w-9 md:w-7 shrink-0" aria-hidden="true" />
         ) : onSetWatermark ? (
           <button
             type="button"
             onClick={() => onSetWatermark(email.uid)}
-            className={`${ACTION_BUTTON} ${state.ring} text-sm ${state.icon} hover:text-marker-line ${REVEAL_ON_HOVER}`}
+            tabIndex={tabIndex}
+            className={`${ACTION_BUTTON} ${state.ring} text-sm ${state.icon} ${state.markHover} ${REVEAL_ON_HOVER}`}
             title="Mark as last seen"
             aria-label={`Mark “${subject}” as the last one seen`}
           >

@@ -1,8 +1,9 @@
 import { useRef, useEffect } from 'react';
+import { useBackKeys, useListCursor } from '../hooks/useListCursor';
 import EmailRow from './EmailRow';
 import Spinner from './Spinner';
 import { isToday } from '../utils/dates';
-import { focusRow, mayMoveFocus } from '../utils/focus';
+import { focusRow, focusSidebar, mayMoveFocus } from '../utils/focus';
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
@@ -19,8 +20,8 @@ function EmptyState({ title, children }) {
 }
 
 /**
- * The line between new emails (above) and ones already seen (below), for
- * when the last-seen email itself is not in the list to be highlighted.
+ * The line between new emails (above) and ones already seen (below): the
+ * last-seen marker. The first row under it is the last email seen.
  */
 function SeenDivider() {
   return (
@@ -36,9 +37,13 @@ function SeenDivider() {
 
 /**
  * The main pane. For the inbox it shows every unseen email (UID above the
- * last-seen marker), then the highlighted marker email and the rest of
+ * last-seen marker), then a line, then the last-seen email and the rest of
  * today's; older seen emails are browsed by day in the sidebar. In search
  * mode it shows the results instead.
+ *
+ * Up and Down move the highlight through the rows, Enter or Right opens the
+ * highlighted one, Left goes to the sidebar, and Escape (`onEscape`) leaves
+ * search results.
  */
 export default function EmailList({
   emails,
@@ -59,6 +64,7 @@ export default function EmailList({
   hideSeen,
   onToggleHideSeen,
   onRefresh,
+  onEscape,
 }) {
   const searchMode = searchQuery != null;
   const now = new Date();
@@ -73,11 +79,10 @@ export default function EmailList({
     ? baseEmails.filter((email) => email.uid >= watermarkUid)
     : baseEmails;
   const newCount = baseEmails.filter(isUnseen).length;
-  // The highlighted marker row is the line between new and seen. When that
-  // email is not in the list, a divider stands in for it: above the first
-  // seen row, or after the list if every row is new.
+  // The line goes above the first seen row (the last-seen email when it is
+  // listed), or after the list if every row is new.
   let dividerIndex = -1;
-  if (!searchMode && watermarkUid != null && !visibleEmails.some((email) => email.uid === watermarkUid)) {
+  if (!searchMode && watermarkUid != null) {
     dividerIndex = visibleEmails.findIndex((email) => !isUnseen(email));
     if (dividerIndex === -1) dividerIndex = visibleEmails.length;
   }
@@ -93,6 +98,20 @@ export default function EmailList({
     headerText = newCount === 0 ? 'No new emails' : `${newCount} new`;
   }
 
+  const listRef = useRef(null);
+  const headingRef = useRef(null);
+  const rootRef = useRef(null);
+
+  const { cursorUid, focused, focusCursor, onKeyDown, listProps } = useListCursor({
+    listRef,
+    uids: loading ? [] : visibleEmails.map((email) => email.uid),
+    onOpen: (uid) => onSelectEmail(visibleEmails.find((email) => email.uid === uid)),
+    onLeft: focusSidebar,
+    // A pending request says where focus goes; it is not for the first row.
+    autoFocus: !focusRequest,
+  });
+  useBackKeys(rootRef, onEscape, { leftArrow: false });
+
   const renderRow = (email) => (
     <EmailRow
       key={email.uid}
@@ -102,23 +121,26 @@ export default function EmailList({
       onToggleRemember={onToggleRemember}
       isSeen={!isUnseen(email)}
       isWatermark={!searchMode && email.uid === watermarkUid}
+      isCurrent={email.uid === cursorUid}
+      isHighlighted={focused && email.uid === cursorUid}
       onSetWatermark={searchMode ? undefined : onSetWatermark}
       onMove={onMove}
     />
   );
-
-  const listRef = useRef(null);
-  const headingRef = useRef(null);
-  const rootRef = useRef(null);
 
   // Put focus where it was asked for (back from a message, or after one
   // left the list), once.
   useEffect(() => {
     if (!focusRequest) return;
     if (mayMoveFocus(rootRef.current, focusRequest)) {
-      focusRow(listRef.current, focusRequest.uid, headingRef.current, focusRequest);
+      // With no row named, the current one; with no rows, the heading.
+      if (focusRequest.uid != null || !focusCursor()) {
+        focusRow(listRef.current, focusRequest.uid, headingRef.current, focusRequest);
+      }
     }
     onFocused?.();
+    // Once per request: `focusCursor` is new on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest, onFocused]);
 
   // Keep the last-seen marker in view when it moves.
@@ -128,27 +150,6 @@ export default function EmailList({
       el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
     }
   }, [watermarkUid]);
-
-  // Up/Down move the last-seen marker to the newer/older neighbouring row.
-  const handleKeyDown = (e) => {
-    if (searchMode || !visibleEmails.length) return;
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-
-    e.preventDefault();
-    const currentIndex = watermarkUid != null
-      ? visibleEmails.findIndex((em) => em.uid === watermarkUid)
-      : -1;
-
-    if (e.key === 'ArrowDown') {
-      if (currentIndex === -1) {
-        onSetWatermark(visibleEmails[0].uid);
-      } else if (currentIndex < visibleEmails.length - 1) {
-        onSetWatermark(visibleEmails[currentIndex + 1].uid);
-      }
-    } else if (currentIndex > 0) {
-      onSetWatermark(visibleEmails[currentIndex - 1].uid);
-    }
-  };
 
   let emptyState = null;
   if (!loading && !error && visibleEmails.length === 0) {
@@ -176,7 +177,7 @@ export default function EmailList({
   }
 
   return (
-    <div ref={rootRef} className="flex flex-col h-full">
+    <div ref={rootRef} className="flex flex-col h-full" onKeyDown={onKeyDown}>
       <div className="px-4 py-2 min-h-12 border-b border-line bg-canvas flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <h2 ref={headingRef} tabIndex={-1} className="text-sm font-medium text-ink-muted truncate focus:outline-none" aria-live="polite">{headerText}</h2>
@@ -227,10 +228,12 @@ export default function EmailList({
         role="region"
         className="flex-1 overflow-y-auto bg-canvas focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
         ref={listRef}
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-        aria-label={searchMode ? 'Search results' : 'Emails. Up and down arrow keys move the last-seen marker.'}
-        aria-keyshortcuts={searchMode ? undefined : 'ArrowUp ArrowDown'}
+        tabIndex={-1}
+        {...listProps}
+        aria-label={searchMode
+          ? 'Search results. Up and down arrow keys move between emails; Enter opens one.'
+          : 'Emails. Up and down arrow keys move between emails; Enter opens one.'}
+        aria-keyshortcuts="ArrowUp ArrowDown Home End"
       >
         {loading && (
           <div className="flex flex-col items-center justify-center py-16 gap-3">

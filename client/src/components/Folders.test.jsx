@@ -105,6 +105,24 @@ describe('FolderView', () => {
     expect(onSelect).toHaveBeenCalledWith(PRIZE);
   });
 
+  it('moves through the messages with the arrow keys, opens with Right, and goes back with Escape', async () => {
+    api.getFolderEmails.mockResolvedValue([{ ...PRIZE, uid: 9, subject: 'First' }, PRIZE]);
+    const onSelect = vi.fn();
+    const onBack = vi.fn();
+    render(<FolderView accountId="a" folder={JUNK} onSelect={onSelect} onBack={onBack} />);
+    // The list takes focus on its first row once loaded.
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName('Prize Desk: First'));
+    expect(document.activeElement.closest('li').className).toContain('bg-cursor');
+
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowDown' });
+    expect(document.activeElement).toHaveAccessibleName('Prize Desk: You have won!');
+    expect(document.activeElement.closest('li').className).toContain('bg-cursor');
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenCalledWith(PRIZE);
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
   it('says when a folder is empty, and refreshes on request', async () => {
     api.getFolderEmails.mockResolvedValueOnce([]);
     api.getFolderEmails.mockResolvedValueOnce([PRIZE]);

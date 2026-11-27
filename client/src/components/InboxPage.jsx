@@ -647,6 +647,12 @@ export default function InboxPage({ onSignOut, canSavePasswords = false }) {
           hideSeen={hideSeen}
           onToggleHideSeen={() => setHideSeen((h) => !h)}
           onRefresh={fetchEmails}
+          onEscape={searchMode ? () => {
+            // Out of the results, back to the inbox with its list in focus.
+            setSearchResetKey((n) => n + 1);
+            handleClearSearch();
+            focusList(null, { force: true });
+          } : undefined}
         />
       )}
     </Layout>

@@ -8,6 +8,7 @@ import { hasOtherRecipients, mailtoDraft } from '../utils/replies';
 import { formatSize } from '../utils/files';
 import { canMoveToInbox, folderLabel } from '../utils/folders';
 import { ArchiveIcon, TrashIcon } from './icons';
+import { useBackKeys } from '../hooks/useListCursor';
 
 /** Memoized sanitized HTML body so unrelated parent re-renders skip reconciliation. */
 const EmailBody = memo(function EmailBody({ html, onClick }) {
@@ -190,6 +191,8 @@ function BackButton({ onBack, children }) {
       type="button"
       onClick={onBack}
       className="text-sm text-accent hover:text-accent-hover flex items-center gap-1 py-1 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      title="Back (Esc or Left arrow)"
+      aria-keyshortcuts="Escape ArrowLeft"
     >
       <span aria-hidden="true">&larr;</span> {children}
     </button>
@@ -205,6 +208,8 @@ function BackButton({ onBack, children }) {
  *
  * With `folder` ({ kind, name }) the message is one in that server folder,
  * read without marking it read; `onMoveToInbox(email)` offers to put it back.
+ *
+ * Escape or Left arrow goes back (`onBack`), as the Back button does.
  */
 export default function EmailReader({ accountId, emailUid, folder, onBack, me, onReply, onWrite, onMove, onMoveToInbox }) {
   const [request, setRequest] = useState({ key: null, email: null, error: null });
@@ -212,6 +217,8 @@ export default function EmailReader({ accountId, emailUid, folder, onBack, me, o
   const [imagesShownFor, setImagesShownFor] = useState(null);
   const imagesShownRef = useRef(null);
   const headingRef = useRef(null);
+  const rootRef = useRef(null);
+  useBackKeys(rootRef, onBack);
   const folderKind = folder?.kind ?? null;
   // IMAP UIDs are only unique within one (account, folder) pair.
   const key = `${accountId}|${folderKind ?? 'inbox'}|${emailUid}`;
@@ -266,7 +273,7 @@ export default function EmailReader({ accountId, emailUid, folder, onBack, me, o
 
   if (request.key !== key) {
     return (
-      <div className="flex items-center justify-center h-full">
+      <div ref={rootRef} className="flex items-center justify-center h-full">
         <Spinner label="Loading email" />
       </div>
     );
@@ -274,7 +281,7 @@ export default function EmailReader({ accountId, emailUid, folder, onBack, me, o
 
   if (request.error) {
     return (
-      <div className="p-4">
+      <div ref={rootRef} className="p-4">
         <div className="mb-4">
           <BackButton onBack={onBack}>Back</BackButton>
         </div>
@@ -293,7 +300,7 @@ export default function EmailReader({ accountId, emailUid, folder, onBack, me, o
   const showActions = Boolean(onReply || onMove || showMoveToInbox);
 
   return (
-    <article className="flex flex-col h-full">
+    <article ref={rootRef} className="flex flex-col h-full">
       <div className="px-4 py-2 border-b border-line bg-canvas shrink-0">
         <BackButton onBack={onBack}>{folder ? `Back to ${folderLabel(folder.kind)}` : 'Back to inbox'}</BackButton>
       </div>

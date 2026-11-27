@@ -77,6 +77,7 @@ export default function AccountList({ accounts, activeId, newMailIds, onSelect, 
                     <div className="mt-2 flex gap-2">
                       <button
                         type="button"
+                        data-plain-focus
                         disabled={removing}
                         onClick={() => confirmRemove(account)}
                         className="px-2 py-1 rounded bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
@@ -85,6 +86,7 @@ export default function AccountList({ accounts, activeId, newMailIds, onSelect, 
                       </button>
                       <button
                         type="button"
+                        data-plain-focus
                         disabled={removing}
                         onClick={() => cancelRemove(account.id)}
                         className="px-2 py-1 rounded text-xs text-ink-soft hover:bg-hover disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
@@ -121,6 +123,7 @@ export default function AccountList({ accounts, activeId, newMailIds, onSelect, 
                   <button
                     type="button"
                     data-remove-id={account.id}
+                    data-row-action
                     onClick={() => {
                       setRemoveError(null);
                       setConfirmingId(account.id);

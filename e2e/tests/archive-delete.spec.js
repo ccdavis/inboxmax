@@ -103,7 +103,7 @@ test('the keyboard stays in the list after a delete, and comes back to the row a
 
   // Open that one from the keyboard, go back, and focus is on it again.
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(second);
+  await expect(page.getByRole('article').getByRole('heading', { level: 1 })).toHaveText(second);
   await page.getByRole('button', { name: /Back to inbox/ }).click();
   await expect(page.locator(':focus')).toContainText(second);
 });

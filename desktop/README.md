@@ -17,7 +17,7 @@ What differs from the web app:
   keychain, passwords last until you quit.
 - **Demo mailbox.** "Try the demo mailbox" on the connect screen opens a generated
   inbox with no account or password, set up as if last opened a couple of days
-  ago: some new mail above the highlighted last-seen email, older mail below it, and two
+  ago: some new mail above the "Already seen" line, older mail below it, and two
   remembered emails. Choosing it again (from "+ Add mailbox") starts it over. It
   stays in the mailbox list, reopens on launch, and can be removed like any other.
 - **Local data.** The database is `inboxmax.db` in the per-user app data directory

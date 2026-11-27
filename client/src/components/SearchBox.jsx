@@ -48,6 +48,7 @@ export default function SearchBox({ onSearch, onClear }) {
         {query && (
           <button
             type="button"
+            data-row-action
             onClick={handleClear}
             className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 rounded text-ink-muted hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             aria-label="Clear search"
