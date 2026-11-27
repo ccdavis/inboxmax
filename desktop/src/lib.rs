@@ -9,6 +9,8 @@ mod credentials;
 mod downloads;
 mod state;
 mod watcher;
+#[cfg(windows)]
+mod window_menu;
 
 use inboxmax_core::fake_mail::WithDemoMailbox;
 use state::DesktopState;
@@ -95,6 +97,10 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(e) = fit_to_screen(&window) {
                     tracing::warn!("Could not size the window: {e}");
+                }
+                #[cfg(windows)]
+                if let Err(e) = window_menu::install(&window) {
+                    tracing::warn!("Alt+Space will not open the window menu: {e}");
                 }
                 let _ = window.show();
             }
